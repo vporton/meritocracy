@@ -89,6 +89,7 @@ interface UserData {
   ethereumAddress?: string;
   orcidId?: string;
   githubHandle?: string;
+  githubAccountId?: string;
   bitbucketHandle?: string;
   gitlabHandle?: string;
   issuingState?: string;
@@ -97,8 +98,8 @@ interface UserData {
 }
 
 class IdentityConflictError extends Error {
-  constructor() {
-    super('This verified identity is already linked to another account');
+  constructor(message = 'This verified identity is already linked to another account') {
+    super(message);
     this.name = 'IdentityConflictError';
   }
 }
@@ -161,13 +162,13 @@ async function maybeSoftDeleteDisconnectedAccount(tx: Prisma.TransactionClient, 
 // Find or create only from provider-verified identity data. Linking an identity
 // claimed by a different account is rejected rather than merging accounts.
 async function findOrCreateUser(userData: UserData, currentUserId: number | null = null) {
-  const { email, name, ethereumAddress, orcidId, githubHandle, bitbucketHandle, gitlabHandle, issuingState, personalNumber, residenceCountry } = userData;
+  const { email, name, ethereumAddress, orcidId, githubHandle, githubAccountId, bitbucketHandle, gitlabHandle, issuingState, personalNumber, residenceCountry } = userData;
   // First, check for exact matches using unique fields
   const searchConditions: Prisma.UserWhereInput[] = [];
   if (email) searchConditions.push({ email });
   if (ethereumAddress) searchConditions.push({ ethereumAddress: { equals: ethereumAddress, mode: 'insensitive' } });
   if (orcidId) searchConditions.push({ orcidId });
-  if (githubHandle) searchConditions.push({ githubHandle });
+  if (githubAccountId) searchConditions.push({ githubAccountId });
   if (bitbucketHandle) searchConditions.push({ bitbucketHandle });
   if (gitlabHandle) searchConditions.push({ gitlabHandle });
   if (issuingState && personalNumber) searchConditions.push({ issuingState, personalNumber });
@@ -176,12 +177,19 @@ async function findOrCreateUser(userData: UserData, currentUserId: number | null
     throw new Error('No identifying information provided');
   }
 
-  // Due to the unique fields, only one user can match.
-  const existingUser = await prisma.user.findFirst({
-    where: {
-      OR: searchConditions
+  let existingUser = await prisma.user.findFirst({ where: { OR: searchConditions } });
+  if (githubHandle) {
+    const handleOwner = await prisma.user.findUnique({ where: { githubHandle } });
+    if (handleOwner && handleOwner.id !== existingUser?.id) {
+      // A legacy username alone cannot identify a returning account. Its owner
+      // can confirm the OAuth connection from an already authenticated session.
+      if (existingUser || handleOwner.id !== currentUserId || handleOwner.githubAccountId) {
+        throw new IdentityConflictError(handleOwner.githubAccountId
+          ? undefined : 'Sign in with an existing connection, then reconnect GitHub to verify the account.');
+      }
+      existingUser = handleOwner;
     }
-  });
+  }
 
   if (existingUser === null) {
     // No existing user found
@@ -205,6 +213,7 @@ async function findOrCreateUser(userData: UserData, currentUserId: number | null
           ethereumAddress: ethereumAddress || currentUser.ethereumAddress,
           orcidId: orcidId || currentUser.orcidId,
           githubHandle: githubHandle || currentUser.githubHandle,
+          githubAccountId: githubAccountId || currentUser.githubAccountId,
           bitbucketHandle: bitbucketHandle || currentUser.bitbucketHandle,
           gitlabHandle: gitlabHandle || currentUser.gitlabHandle,
           issuingState: issuingState || currentUser.issuingState,
@@ -220,6 +229,7 @@ async function findOrCreateUser(userData: UserData, currentUserId: number | null
       if (ethereumAddress) createData.ethereumAddress = ethereumAddress;
       if (orcidId) createData.orcidId = orcidId;
       if (githubHandle) createData.githubHandle = githubHandle;
+      if (githubAccountId) createData.githubAccountId = githubAccountId;
       if (bitbucketHandle) createData.bitbucketHandle = bitbucketHandle;
       if (gitlabHandle) createData.gitlabHandle = gitlabHandle;
       if (email) createData.email = email;
@@ -246,7 +256,8 @@ async function findOrCreateUser(userData: UserData, currentUserId: number | null
       if (name || existingUser.name) updateData.name = name || existingUser.name;
       if (ethereumAddress || existingUser.ethereumAddress) updateData.ethereumAddress = ethereumAddress || existingUser.ethereumAddress;
       if (orcidId || existingUser.orcidId) updateData.orcidId = orcidId || existingUser.orcidId;
-      if (githubHandle || existingUser.githubHandle) updateData.githubHandle = githubHandle || existingUser.githubHandle;
+      if (githubHandle) updateData.githubHandle = githubHandle;
+      if (githubAccountId) updateData.githubAccountId = githubAccountId;
       if (bitbucketHandle || existingUser.bitbucketHandle) updateData.bitbucketHandle = bitbucketHandle || existingUser.bitbucketHandle;
       if (gitlabHandle || existingUser.gitlabHandle) updateData.gitlabHandle = gitlabHandle || existingUser.gitlabHandle;
       if (issuingState || existingUser.issuingState) updateData.issuingState = issuingState || existingUser.issuingState;
@@ -941,11 +952,11 @@ async function handleGitHubOAuth(code: string): Promise<UserData> {
 
   const userData: any = await userResponse.json();
 
-  return {
-    githubHandle: userData.login,
-    // name: userData.name,
-    // email: userData.email,
-  };
+  if (typeof userData.login !== 'string' || !/^[A-Za-z0-9-]{1,39}$/.test(userData.login) ||
+      !Number.isSafeInteger(userData.id) || userData.id <= 0) {
+    throw new Error('GitHub OAuth did not return a valid account identity');
+  }
+  return { githubHandle: userData.login, githubAccountId: String(userData.id) };
 }
 
 async function handleORCIDOAuth(code: string): Promise<UserData> {
@@ -1297,7 +1308,8 @@ router.post('/disconnect/:provider', async (req, res): Promise<void> => {
       const updatedUser = await tx.user.update({
         where: { id: user.id },
         data: {
-          [fieldToClear]: null
+          [fieldToClear]: null,
+          ...(provider === 'github' ? { githubAccountId: null } : {}),
         },
         include: userWithEmailsInclude
       });

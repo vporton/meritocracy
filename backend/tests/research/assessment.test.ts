@@ -1,0 +1,187 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { ResponseInput } from 'openai/resources/responses/responses';
+import { AssessmentModel, makeRun, MAX_RESEARCH_TURNS, selectAssessment } from '../../src/services/research/assessment.js';
+import { evidenceUrl, publicAddress, readDoiText, type EvidenceHttp } from '../../src/services/research/publicEvidenceHttp.js';
+import { account, date, modelFixture, positiveSource, providerFixture, reportedSource, score } from './fixtures.js';
+
+const signal = new AbortController().signal;
+const gdp = 100_000_000_000_000;
+
+test('Fresh restricted tool context reads only model-selected works; open research can improve the score', async () => {
+  const { works, requests } = providerFixture();
+  const manifest = await works.snapshot(account, signal);
+  assert.equal(manifest.length, 3);
+  assert.equal(requests.length, 3); // No work documents preloaded.
+  const { model, payloads } = modelFixture();
+  // Run B first to ensure its search results already exist when A starts.
+  const open = await model.open({ name: 'Participant' }, gdp, date, signal);
+  const restricted = await model.restricted(works.scope(manifest, signal), { orcidId: account.orcidId, githubHandle: null }, gdp, date, signal);
+  const selected = selectAssessment([{ restricted, open }], []);
+
+  assert.equal(selected?.restrictedWorth, 0.0001);
+  assert.equal(selected?.openWorth, 0.00015);
+  assert.equal(selected?.selectedStream, 'open');
+  assert.equal(selected?.selected.worthAsFractionOfGDP, 0.00015);
+  assert.deepEqual(open.sources, [positiveSource]);
+  assert.ok(restricted.sources.some(url => url.startsWith('https://doi.org/')));
+  assert.ok(restricted.sources.some(url => url.endsWith('/README.md')));
+  assert.ok(!requests.some(request => /work\/2|work\/3|unrelated/.test(request.url)));
+  assert.ok(!requests.some(request => /git\/blobs|doi.org|publisher.example/.test(request.url) && request.token));
+
+  const calls = payloads.filter(payload => payload.tools?.[0]?.type === 'function');
+  assert.equal(calls.length, 5);
+  for (const [step, payload] of calls.entries()) {
+    assert.deepEqual(payload.tools?.map(tool => tool.type), ['function', 'function']);
+    assert.deepEqual(payload.include, ['reasoning.encrypted_content']);
+    assert.equal(payload.store, false);
+    assert.equal(payload.previous_response_id, undefined);
+    assert.equal(payload.conversation, undefined);
+    const input = payload.input as ResponseInput;
+    const reasoning = input.filter(item => item.type === 'reasoning');
+    const outputs = input.filter(item => item.type === 'function_call_output');
+    const functions = input.filter(item => item.type === 'function_call');
+    assert.equal(reasoning.length, step);
+    assert.deepEqual(outputs.map(item => item.call_id), functions.map(item => item.call_id));
+    assert.ok(!JSON.stringify(payload).includes(positiveSource));
+    assert.ok(!JSON.stringify(payload).includes('github-test-token'));
+    assert.ok(!JSON.stringify(payload).includes('orcid-test-token'));
+  }
+  for (const payload of payloads.filter(payload => payload.tools?.[0]?.type === 'web_search')) {
+    assert.equal((payload.input as ResponseInput).length, 1);
+    assert.equal(payload.previous_response_id, undefined);
+    assert.equal(payload.conversation, undefined);
+  }
+});
+
+test('Snapshots cannot be extended with a URL, another run’s ID, symlinks or unlisted paths', async () => {
+  const { works, requests } = providerFixture();
+  const manifest = await works.snapshot(account, signal);
+  const scope = works.scope(manifest, signal);
+  const read = (work_id: string, path: string | null, offset = 0) =>
+    scope.dispatch('read_verified_work', JSON.stringify({ work_id, path, offset }));
+  const { works: results } = await scope.dispatch('search_verified_works', '{"query":"research","offset":0}') as {
+    works: { work_id: string }[];
+  };
+  const id = results[0].work_id;
+  assert.deepEqual(await works.scope(manifest, signal).dispatch('read_verified_work',
+    JSON.stringify({ work_id: id, path: 'README.md', offset: 0 })), { error: 'OUTSIDE_MANIFEST' });
+  assert.deepEqual(await read('https://publisher.example/a', null), { error: 'INVALID_ARGUMENTS' });
+  assert.deepEqual(await read(id, '../README.md'), { error: 'OUTSIDE_MANIFEST' });
+  assert.deepEqual(await read(id, 'https://unrelated.example/README.md'), { error: 'OUTSIDE_MANIFEST' });
+  assert.deepEqual(await read(id, 'a/%2e%2e/README.md'), { error: 'OUTSIDE_MANIFEST' });
+  assert.deepEqual(await scope.dispatch('read_verified_work', JSON.stringify({ work_id: id, path: null, offset: 0, url: 'https://unrelated.example/' })),
+    { error: 'INVALID_ARGUMENTS' });
+  assert.deepEqual(await read(id, null), { paths: ['README.md'], next_offset: null });
+  for (const path of ['.env.txt', 'symlink.md', 'submodule/main.ts', 'missing.txt']) {
+    assert.deepEqual(await read(id, path), { error: 'OUTSIDE_MANIFEST' });
+  }
+  const first = await read(id, 'README.md') as { text: string; next_offset: number };
+  const second = await read(id, 'README.md', first.next_offset) as { text: string; next_offset: number | null };
+  assert.equal(first.text.length, first.next_offset);
+  assert.equal(second.next_offset, null);
+  assert.equal(requests.filter(request => request.url.includes('/git/blobs/')).length, 1);
+});
+
+test('Exact DOI resolver rejects unsafe and unrelated destinations before following them', async () => {
+  const doi = 'https://doi.org/10.4040/paper';
+  const registered = 'https://publisher.example/articles/paper';
+  for (const location of [
+    'https://publisher.example/articles/different', 'https://127.0.0.1/private',
+    'https://publisher.example/articles/%2E%2E/paper', 'https://publisher.example:8443/articles/paper',
+    'https://user:password@publisher.example/articles/paper', 'http://publisher.example/articles/paper',
+    'https://publisher.example/articles/paper?redirect=https://another.example',
+  ]) {
+    const requested: string[] = [];
+    const http: EvidenceHttp = async url => {
+      requested.push(url);
+      return { status: 302, type: '', text: '', location };
+    };
+    await assert.rejects(readDoiText(http, doi, [registered], signal), /UNSAFE_DESTINATION/);
+    assert.deepEqual(requested, [doi]);
+  }
+  for (const hostname of ['metadata.internal', '10.0.0.1', '2130706433', '[::1]']) {
+    assert.throws(() => evidenceUrl('https://' + hostname + '/paper'), /UNSAFE_DESTINATION/);
+  }
+  for (const ip of ['127.0.0.1', '10.0.0.2', '169.254.169.254', '100.64.0.24', '192.168.5.20', '::ffff:192.168.1.20']) {
+    assert.throws(() => publicAddress(['8.8.8.8', ip]), /UNSAFE_DESTINATION/);
+  }
+  assert.equal(publicAddress(['8.8.8.8']), '8.8.8.8');
+});
+
+test('An impersonating web source and an open CRACKPOT result leave the baseline usable', async () => {
+  const { works } = providerFixture();
+  const { model } = modelFixture({ suspect: 'open', ineligible: 'open' });
+  const open = await model.open({ name: 'Same name as external publisher' }, gdp, date, signal);
+  const restricted = await model.restricted(works.scope(await works.snapshot(account, signal), signal), account, gdp, date, signal);
+  assert.equal(open.assessment?.worthAsFractionOfGDP, 0);
+  assert.equal(open.status, 'REVIEW_REQUIRED');
+  assert.deepEqual(open.sources, [reportedSource]);
+  assert.equal(selectAssessment([{ restricted, open }], [])?.selected.worthAsFractionOfGDP, 0.0001);
+});
+
+test('Invalid scores and component totals are rejected; a tie selects all of A', () => {
+  const baseline = { ...makeRun('restricted', 'VALID'), assessment: score(0.0001) };
+  const open = { ...makeRun('open', 'VALID'), assessment: score(0.0001) };
+  for (const invalid of [
+    { ...score(0.1), worthAsFractionOfGDP: Infinity },
+    { ...score(0.1), worthAsFractionOfGDP: NaN },
+    { ...score(0.1), worthAsFractionOfGDP: -0.1 },
+    { ...score(0.1), worthAsFractionOfGDP: 1.1 },
+    { ...score(0.1), worthAsFractionOfGDP: 0.2 },
+    { ...score(0.1), worthAsScientistFractionOfGDP: -0.01 },
+    { ...score(0.1), worthAsFractionOfGDP: '0.1' },
+  ]) {
+    assert.equal(selectAssessment([{ restricted: baseline, open: { ...open, assessment: invalid as never } }], [])?.selectedId, baseline.id);
+    assert.equal(selectAssessment([{ restricted: { ...baseline, assessment: invalid as never }, open }], []), undefined);
+  }
+  const tie = { ...open, assessment: { ...open.assessment, worthAsScientistFractionOfGDP: 0.0001,
+    worthAsFossDevFractionOfGDP: 0, worthAsScienceMarketerFractionOfGDP: 0 } };
+  const selected = selectAssessment([{ restricted: baseline, open: tie }], []);
+  assert.equal(selected?.selectedId, baseline.id);
+  assert.deepEqual(selected?.selected, baseline.assessment);
+});
+
+test('Aggregate source streams independently; absent current A holds the recommendation', () => {
+  const pair = (a: number, b: number) => ({
+    restricted: { ...makeRun('restricted', 'VALID'), assessment: score(a) },
+    open: { ...makeRun('open', 'VALID'), assessment: score(b) },
+  });
+  const current = pair(0.0001, 0.0008);
+  const older = pair(0.0007, 0.0001);
+  const oldest = pair(0.0002, 0.0001);
+  const selected = selectAssessment([current], [older, oldest]);
+  assert.equal(selected?.restrictedWorth, 0.0002);
+  assert.equal(selected?.openWorth, 0.0001);
+  assert.equal(selected?.selectedId, oldest.restricted.id);
+  assert.equal(selectAssessment([{ ...current, restricted: makeRun('restricted', 'FAILED') }], [older, oldest]), undefined);
+  assert.equal(selectAssessment([{ ...current, open: makeRun('open', 'FAILED') }], [])?.selectedId, current.restricted.id);
+});
+
+test('Time limits, failed integrity checks, and tool budgets fail closed', async () => {
+  const { works } = providerFixture();
+  const manifest = await works.snapshot(account, signal);
+  const { model } = modelFixture({ suspect: 'restricted', fail: 'open' });
+  assert.equal((await model.restricted(works.scope(manifest, signal), account, gdp, date, signal)).status, 'REVIEW_REQUIRED');
+  assert.equal((await model.open({}, gdp, date, signal)).status, 'FAILED');
+  const aborted = AbortSignal.abort();
+  assert.match((await model.restricted(works.scope(manifest, aborted), account, gdp, date, aborted)).explanation ?? '', /timed out/);
+  let count = 0;
+  const endless = new AssessmentModel(async () => ({
+    id: 'reply-' + ++count, status: 'completed', output: [{
+      type: 'function_call', call_id: String(count), name: 'search_verified_works', arguments: '{"query":"","offset":0}',
+    }],
+  }), { model: 'mock', reasoning: null, webCalls: 1, fake: false });
+  assert.match((await endless.restricted(works.scope(manifest, signal), account, gdp, date, signal)).explanation ?? '', /budget/);
+  assert.equal(count, MAX_RESEARCH_TURNS);
+});
+
+test('Fake mode exercises selection without provider or Responses API requests', async () => {
+  const { works, requests } = providerFixture({ fail: true });
+  const { model, payloads } = modelFixture({ fake: true });
+  const restricted = await model.restricted(works.scope([], signal), account, null, date, signal);
+  const open = await model.open({}, null, date, signal);
+  assert.equal(selectAssessment([{ restricted, open }], [])?.selectedStream, 'restricted');
+  assert.equal(requests.length, 0);
+  assert.equal(payloads.length, 0);
+});

@@ -424,6 +424,39 @@ const ConnectForm = () => {
   const [votingPleaUpdating, setVotingPleaUpdating] = useState(false);
   const [votingPleaError, setVotingPleaError] = useState<string | null>(null);
   const [onboardingLoading, setOnboardingLoading] = useState(false);
+  const [evaluation, setEvaluation] = useState<{ taskId: number; status: string; reviewReason: string | null } | null>(null);
+  const evaluationUserId = user?.id;
+  const needsEvaluation = isAuthenticated && !!evaluationUserId && !user?.onboarded;
+  const evaluationStatus = evaluation?.status;
+
+  useEffect(() => {
+    if (!needsEvaluation) {
+      setEvaluation(null);
+      return;
+    }
+    const controller = new AbortController();
+    const refreshEvaluation = async () => {
+      try {
+        const { data } = await api.get('/api/evaluation/status', { signal: controller.signal });
+        setEvaluation(data.evaluation);
+      } catch {
+        // The next poll or a retry can recover from a temporary network failure.
+      }
+    };
+    const pending = evaluationStatus === 'NOT_STARTED' || evaluationStatus === 'INITIATED';
+    const timer = pending ? window.setInterval(() => void refreshEvaluation(), 3000) : undefined;
+    void refreshEvaluation();
+    return () => {
+      window.clearInterval(timer);
+      controller.abort();
+    };
+  }, [needsEvaluation, evaluationUserId, evaluationStatus]);
+
+  useEffect(() => {
+    if (evaluationStatus === 'APPLIED') {
+      void refreshUser().then(() => navigate('/logs')).catch(() => {});
+    }
+  }, [evaluationStatus, refreshUser, navigate]);
   const latestEthereumConnectionRef = useRef<{ isConnected: boolean; address?: string }>({
     isConnected: false,
     address: undefined,
@@ -965,9 +998,9 @@ const ConnectForm = () => {
   };
 
   // OAuth Connect Handler
-  const handleOAuthConnect = async (provider: string) => {
+  const handleOAuthConnect = async (provider: string, reverify = false) => {
     // Check if already connected and user wants to disconnect
-    if (isProviderConnected(provider)) {
+    if (!reverify && isProviderConnected(provider)) {
       return handleDisconnect(provider);
     }
     // Open synchronously so browser popup protection does not block the window
@@ -1646,34 +1679,17 @@ const ConnectForm = () => {
     return hasSocial && hasEmail && hasEth;
   };
 
-  const evaluationRetryBlockedUntil = user?.evaluationBlockedTill && new Date(user.evaluationBlockedTill) > new Date()
-    ? user.evaluationBlockedTill
-    : null;
-
   const handleStartEvaluation = async () => {
-    if (!user || !isAuthenticated || onboardingLoading || user.onboarded || !hasConnectedAccounts() || evaluationRetryBlockedUntil) {
+    if (!user || !isAuthenticated || onboardingLoading || user.onboarded || !hasConnectedAccounts()) {
       return;
     }
 
     setOnboardingLoading(true);
     try {
-      const response = await api.post('/api/evaluation/start', {
-        userId: user.id,
-        userData: {
-          orcidId: user.orcidId,
-          githubHandle: user.githubHandle,
-          bitbucketHandle: user.bitbucketHandle,
-          gitlabHandle: user.gitlabHandle,
-          ethereumAddress: user.ethereumAddress,
-          email: verifiedEmails[0]?.email,
-          emailVerified: verifiedEmails.length > 0,
-          emails: verifiedEmails,
-        }
-      });
+      const response = await api.post('/api/evaluation/start');
 
       if (response.data.success) {
-        await refreshUser();
-        navigate('/logs');
+        setEvaluation(response.data.evaluation);
       } else {
         alert('Failed to start evaluation. Please try again.');
       }
@@ -1704,16 +1720,23 @@ const ConnectForm = () => {
       {isAuthenticated && user && !user.onboarded && (
         <div className="evaluation-start-card">
           <p>
-            {evaluationRetryBlockedUntil
-              ? `Re-evaluation will be available after ${new Date(evaluationRetryBlockedUntil).toLocaleString()}.`
-              : hasConnectedAccounts()
-                ? 'All required accounts are connected.'
-                : 'Add the required accounts and an Ethereum address to start evaluation.'}
+            {hasConnectedAccounts()
+              ? 'All required accounts are connected.'
+              : 'Add the required accounts and an Ethereum address to start evaluation.'}
           </p>
+          {evaluation?.status === 'REVIEW_REQUIRED' && (
+            <p role="status">
+              Evaluation #{evaluation.taskId} is pending review.
+              {evaluation.reviewReason === 'NO_VERIFIED_EVIDENCE' &&
+                ' Connect an ORCID profile with public works or verify a GitHub account with eligible repositories, then retry.'}
+            </p>
+          )}
+          {(evaluation?.status === 'NOT_STARTED' || evaluation?.status === 'INITIATED') &&
+            <p role="status">Evaluation #{evaluation.taskId} is in progress.</p>}
           <button
             className="connect-button start-evaluation-button"
             onClick={handleStartEvaluation}
-            disabled={!hasConnectedAccounts() || onboardingLoading || !!evaluationRetryBlockedUntil}
+            disabled={!hasConnectedAccounts() || onboardingLoading || evaluationStatus === 'NOT_STARTED'}
           >
             <span className="connect-icon">🚀</span>
             {onboardingLoading ? 'Starting Evaluation...' : 'Start Evaluation'}
@@ -1803,6 +1826,11 @@ const ConnectForm = () => {
           <img src="/github-mark.svg" alt="GitHub" className="connect-icon github-logo" />
           {getButtonText('github')}
         </button>
+        {user?.githubHandle && !user.githubAccountId && (
+          <button type="button" className="connect-button" onClick={() => handleOAuthConnect('github', true)}>
+            Verify existing GitHub account
+          </button>
+        )}
 
         {/* BitBucket Connect */}
         <button

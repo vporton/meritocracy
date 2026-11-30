@@ -1,0 +1,190 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { after, afterEach, test } from 'node:test';
+import type { Task, User } from '@prisma/client';
+import { account, modelFixture, providerFixture, reportedSource } from './fixtures.js';
+
+process.env.OPENAI_API_KEY = 'test-placeholder';
+process.env.OPEN_AI_FAKE = 'true';
+const { createPrismaClient, prisma: sharedPrisma } = await import('../../src/lib/prisma.js');
+const { enqueueResearchEvaluation, ResearchEvaluationJob, summarizeResearchTask, userResearchTasks } =
+  await import('../../src/services/research/evaluationJob.js');
+const { TaskManager } = await import('../../src/services/TaskManager.js');
+const prisma = createPrismaClient();
+const ids: number[] = [];
+
+async function user(overrides: Partial<User> = {}) {
+  const created = await prisma.user.create({
+    data: { ...account, email: 'test-research-' + randomUUID() + '@example.com', ...overrides },
+  });
+  ids.push(created.id);
+  return created;
+}
+
+async function enqueue(participant: User) {
+  return prisma.task.findUniqueOrThrow({ where: { id: await enqueueResearchEvaluation(prisma, participant.id) } });
+}
+
+function worker(options: Parameters<typeof modelFixture>[0] = {}, providerOptions: Parameters<typeof providerFixture>[0] = {}) {
+  const { works, requests } = providerFixture(providerOptions);
+  const { model, payloads } = modelFixture(options);
+  let notifications = 0;
+  const job = new ResearchEvaluationJob(prisma, {
+    model, works, getGdp: async () => 100_000_000_000_000, notify: async () => { notifications++; return true; },
+  });
+  return { job, requests, payloads, notifications: () => notifications };
+}
+
+function result(task: Task) {
+  return prisma.task.findUniqueOrThrow({
+    where: { id: task.id },
+    include: { aiResults: { include: { sources: true } } },
+  });
+}
+
+async function refresh(participant: User) {
+  return prisma.user.findUniqueOrThrow({ where: { id: participant.id } });
+}
+
+afterEach(async () => {
+  for (const id of ids.splice(0)) {
+    await prisma.aiResult.deleteMany({ where: { task: userResearchTasks(id) } });
+    await prisma.task.deleteMany({ where: userResearchTasks(id) });
+    await prisma.user.delete({ where: { id } });
+  }
+});
+
+after(async () => {
+  await prisma.$disconnect();
+  await sharedPrisma.$disconnect();
+});
+
+test('Hostile open-web evidence cannot reject an applicant or trigger account sanctions', async () => {
+  const participant = await user({ evaluationBlockedTill: new Date('2030-01-01'), evaluationBlockReason: 'CRACKPOT' });
+  const task = await enqueue(participant);
+  const { job, notifications } = worker({ suspect: 'open', ineligible: 'open' });
+  assert.equal(await job.execute(task), true);
+  const updated = await refresh(participant);
+  assert.equal(updated.onboarded, true);
+  assert.equal(updated.shareInGDP, 0.0001);
+  assert.equal(updated.evaluationBlockReason, null);
+  assert.equal(updated.evaluationBlockedTill, null);
+  assert.equal(updated.bannedTill, null);
+  assert.equal(updated.paymentHoldStartedAt, null);
+  assert.equal(notifications(), 1);
+  const saved = await result(task);
+  assert.equal(saved.status, 'COMPLETED');
+  const data = JSON.parse(saved.runnerData!);
+  assert.equal(data.openReview, true);
+  assert.equal(data.selection.selectedStream, 'restricted');
+  assert.equal(saved.aiResults.length, 6);
+  assert.equal(saved.aiResults.filter(row => row.resultKind === 'worth_restricted' && row.status === 'SUCCEEDED').length, 3);
+  const web = saved.aiResults.filter(row => row.resultKind === 'worth_open' && row.status === 'REVIEW_REQUIRED');
+  assert.equal(web.length, 3);
+  assert.ok(web.every(row => row.sources.some(source => source.url === reportedSource)));
+  assert.ok(data.samples.every(pair => saved.aiResults.some(row => row.customId === pair.restricted)));
+});
+
+test('A flagged open estimate cannot reduce an existing baseline or change a human voted ban', async () => {
+  const bannedTill = new Date('2030-01-01');
+  const participant = await user({ onboarded: true, shareInGDP: 0.0001, bannedTill });
+  const task = await enqueue(participant);
+  await worker({ suspect: 'open', b: 0.0008 }).job.execute(task);
+  const updated = await refresh(participant);
+  assert.equal(updated.shareInGDP, 0.0001);
+  assert.equal(updated.onboarded, true);
+  assert.equal(updated.bannedTill?.getTime(), bannedTill.getTime());
+  assert.equal((await result(task)).status, 'COMPLETED');
+});
+
+test('Technical failure, empty evidence and suspected source manipulation preserve prior entitlement', async () => {
+  const participant = await user({ onboarded: true, shareInGDP: 0.0002 });
+  const cases = [
+    { expected: 'FAILED', options: { invalid: 'restricted' as const } },
+    { expected: 'FAILED', options: {}, provider: { fail: true } },
+    { expected: 'NO_VERIFIED_EVIDENCE', options: {}, provider: { empty: true } },
+    { expected: 'REVIEW_REQUIRED', options: { suspect: 'restricted' as const } },
+  ];
+  for (const scenario of cases) {
+    const task = await enqueue(participant);
+    await worker(scenario.options, scenario.provider).job.execute(task);
+    const saved = await result(task);
+    assert.deepEqual(summarizeResearchTask(saved), { taskId: task.id, status: 'REVIEW_REQUIRED', reviewReason: scenario.expected });
+    assert.equal(saved.aiResults.find(row => row.resultKind === 'worth_restricted')?.status, scenario.expected);
+    assert.equal((await refresh(participant)).shareInGDP, 0.0002);
+    assert.equal((await refresh(participant)).onboarded, true);
+    await prisma.task.update({ where: { id: task.id }, data: { completedAt: new Date(0) } });
+  }
+  const retry = await enqueue(participant);
+  await worker({ fail: 'open' }).job.execute(retry);
+  assert.equal((await refresh(participant)).shareInGDP, 0.0001);
+  const saved = await result(retry);
+  assert.equal(JSON.parse(saved.runnerData!).selection.selectedStream, 'restricted');
+});
+
+test('Review uses historical A and B samples independently for the same participant snapshot', async () => {
+  const participant = await user();
+  const first = await enqueue(participant);
+  await worker({ b: 0.00015 }).job.execute(first);
+  assert.equal((await refresh(participant)).shareInGDP, 0.00015);
+  await prisma.task.update({ where: { id: first.id }, data: { completedAt: new Date(0) } });
+  const next = await enqueue(participant);
+  await worker({ a: 0.0003, b: 0.00005 }).job.execute(next);
+  const saved = await result(next);
+  assert.equal(saved.aiResults.length, 2);
+  const selection = JSON.parse(saved.runnerData!).selection;
+  assert.equal(selection.restrictedWorth, 0.0001);
+  assert.equal(selection.openWorth, 0.00015);
+  assert.equal((await refresh(participant)).shareInGDP, 0.00015);
+});
+
+test('An expired claim can be retried once and duplicate jobs cannot both apply', async () => {
+  const participant = await user();
+  const [first, second] = await Promise.all([enqueue(participant), enqueue(participant)]);
+  assert.equal(first.id, second.id);
+  const stored = await prisma.task.update({
+    where: { id: first.id }, data: {
+      status: 'INITIATED', lockTime: new Date(0), runnerData: JSON.stringify({ userId: participant.id, attempt: 1 }),
+    },
+  });
+  const { job, notifications } = worker();
+  const results = await Promise.all([job.execute(stored), job.execute(stored)]);
+  assert.deepEqual(results.sort(), [false, true]);
+  assert.equal(JSON.parse((await result(stored)).runnerData!).attempt, 2);
+  assert.equal((await result(stored)).aiResults.length, 6);
+  assert.equal(notifications(), 1);
+});
+
+test('An explicitly cancelled job or a changed authenticated connection cannot apply a stale score', async () => {
+  for (const cancel of [true, false]) {
+    const participant = await user();
+    const task = await enqueue(participant);
+    let interrupted = false;
+    const { job } = worker({ beforeResponse: async () => {
+      if (interrupted) return;
+      interrupted = true;
+      if (cancel) await prisma.task.update({ where: { id: task.id }, data: { status: 'CANCELLED' } });
+      else await prisma.user.update({ where: { id: participant.id }, data: { githubHandle: null, githubAccountId: null } });
+    } });
+    assert.equal(await job.execute(task), !cancel);
+    const saved = await result(task);
+    assert.equal(saved.status, cancel ? 'CANCELLED' : 'COMPLETED');
+    assert.equal(saved.aiResults.length, cancel ? 0 : 6);
+    assert.equal((await refresh(participant)).shareInGDP, null);
+    assert.equal((await refresh(participant)).onboarded, false);
+    if (!cancel) assert.equal(summarizeResearchTask(saved)?.reviewReason, 'ACCOUNT_SNAPSHOT_CHANGED');
+    // Release the shared fixture identities for the next scenario.
+    await prisma.user.update({ where: { id: participant.id }, data: { githubHandle: null, githubAccountId: null, orcidId: null } });
+  }
+});
+
+test('The normal scheduler supports fake mode and records two streams without external requests', async () => {
+  const participant = await user({ githubHandle: null, githubAccountId: null, orcidId: null });
+  const task = await enqueue(participant);
+  const summary = await new TaskManager(prisma).runAllPendingTasks(task.id);
+  assert.equal(summary.executed, 1);
+  const saved = await result(task);
+  assert.equal(saved.aiResults.length, 6);
+  assert.ok(saved.aiResults.every(row => (row.result as { fake: boolean }).fake));
+  assert.equal((await refresh(participant)).shareInGDP, 0.001);
+});

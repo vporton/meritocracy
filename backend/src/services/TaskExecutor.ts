@@ -1,8 +1,8 @@
 import { PrismaClient, Task, } from '@prisma/client';
 import { TaskStatus, TaskRunnerData, TaskRunnerRegistry } from '../types/task.js';
 import { createAIBatchStore, createAIOutputter } from './openai.js';
-import { BaseOpenAIRunner } from '@/runners/OpenAIRunners.js';
 import { deleteTaskIfOrphaned } from '../utils/taskCleanup.js';
+import { RESEARCH_EVALUATION_RUNNER, ResearchEvaluationJob } from './research/evaluationJob.js';
 import { aiResultKindForRunner, extractAiSources, extractAiStructuredResult, storeAiResult } from './aiResults.js';
 
 export class TaskExecutor {
@@ -17,6 +17,11 @@ export class TaskExecutor {
    */
   async executeTask(taskId: number): Promise<boolean> {
     try {
+      const researchTask = await this.prisma.task.findFirst({
+        where: { id: taskId, runnerClassName: RESEARCH_EVALUATION_RUNNER, isDeleted: false }
+      });
+      if (researchTask) return new ResearchEvaluationJob(this.prisma).execute(researchTask);
+
       // Try to acquire a lock on the task
       const lockAcquired = await this.acquireTaskLock(taskId);
       if (!lockAcquired) {

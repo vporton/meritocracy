@@ -1,5 +1,5 @@
 import { PrismaClient } from '@prisma/client';
-import { UserEvaluationFlow, UserEvaluationData } from './UserEvaluationFlow.js';
+import { UserEvaluationFlow } from './UserEvaluationFlow.js';
 import { TaskManager } from './TaskManager.js';
 import { MultiNetworkGasTokenDistributionService, multiNetworkGasTokenDistributionService } from './MultiNetworkGasTokenDistributionService.js';
 import { DisconnectedAccountCleanupService } from './DisconnectedAccountCleanupService.js';
@@ -384,23 +384,11 @@ export class CronService {
 
         const eligibleUsers = await this.prisma.user.findMany({
           where: {
-            // A crank finding temporarily removes a user from funding, but it
-            // must not prevent the next scheduled assessment from considering
-            // them again. Other non-onboarded users still require onboarding.
-            OR: [
-              { onboarded: true },
-              { evaluationBlockReason: 'CRACKPOT' }
-            ]
+            isDeleted: false,
+            // Previously blocked CRACKPOT decisions can be reconsidered with verified evidence.
+            OR: [{ onboarded: true }, { evaluationBlockReason: 'CRACKPOT' }]
           },
-          select: {
-            id: true,
-            orcidId: true,
-            githubHandle: true,
-            bitbucketHandle: true,
-            gitlabHandle: true,
-            name: true,
-            email: true
-          }
+          select: { id: true }
         });
 
         console.log(`📊 Found ${eligibleUsers.length} eligible users for quarterly evaluation`);
@@ -428,21 +416,7 @@ export class CronService {
 
         for (const user of eligibleUsers) {
           try {
-            console.log(`🔄 Creating evaluation flow for user ${user.id} (${user.name || user.email || 'Unknown'})`);
-
-            const evaluationData: UserEvaluationData = {
-              userId: user.id,
-              userData: {
-                orcidId: user.orcidId || undefined,
-                githubHandle: user.githubHandle || undefined,
-                bitbucketHandle: user.bitbucketHandle || undefined,
-                gitlabHandle: user.gitlabHandle || undefined,
-                name: user.name || undefined,
-                email: user.email || undefined
-              }
-            };
-
-            const rootTaskId = await this.userEvaluationFlow.createEvaluationFlow(evaluationData);
+            const rootTaskId = await this.userEvaluationFlow.createEvaluationFlow(user.id);
 
             console.log(`✅ Created evaluation flow for user ${user.id}, root task ID: ${rootTaskId}`);
             results.successful++;

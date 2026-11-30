@@ -2,6 +2,9 @@
 
 This document describes how to use the OpenAI integration in the meritocracy backend.
 
+User evaluations use direct Responses API requests with isolated restricted and open-web contexts.
+See [User evaluation](USER_EVALUATION.md) for the request lifecycle, configuration, and review procedure.
+
 ## Setup
 
 1. **Install Dependencies**: The OpenAI package is already installed as part of the project dependencies.

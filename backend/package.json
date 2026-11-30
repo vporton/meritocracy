@@ -12,8 +12,9 @@
     "db:push": "prisma db push --config prisma/prisma.config.js",
     "db:migrate": "prisma migrate dev --config prisma/prisma.config.js",
     "db:studio": "prisma studio --config prisma/prisma.config.js",
-    "test": "npm run test:security && npm run test:integration",
+    "test": "npm run test:security && npm run test:research && npm run test:integration",
     "test:security": "node --import tsx --test tests/security.test.ts",
+    "test:research": "node --import tsx --test tests/research/assessment.test.ts",
     "test:integration": "node scripts/run-integration-tests.js"
   },
   "dependencies": {

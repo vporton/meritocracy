@@ -22,6 +22,7 @@ model User {
   icpAddress              String?
   orcidId                 String?                  @unique
   githubHandle            String?                  @unique
+  githubAccountId         String?                  @unique
   bitbucketHandle         String?                  @unique
   gitlabHandle            String?                  @unique
   onboarded               Boolean                  @default(false)

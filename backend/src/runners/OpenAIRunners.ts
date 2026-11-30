@@ -7,9 +7,7 @@ import { ResponseCreateParams, ResponseCreateParamsNonStreaming, ResponseTextCon
 import { ReasoningEffort } from 'openai/resources';
 import { BaseRunner, registerUtilityRunners } from './UtilityRunners.js';
 import { isConfigValueTrue } from '../services/utils.js';
-import { deleteTaskIfOrphaned } from '../utils/taskCleanup.js';
 import { extractVerifiedEmails } from '../services/userEmailUtils.js';
-import emailService from '../services/EmailService.js';
 import type { OpenAIFlexMode } from '../services/openai.js';
 import { aiResultKindForRunner, extractAiSources, getStoredAiResult, storeAiResult } from '../services/aiResults.js';
 
@@ -21,9 +19,6 @@ const OVERRIDE_REASONING_EFFORT = process.env.OPENAI_OVERRIDE_REASONING_EFFORT ?
 const OVERRIDE_MAX_TOOL_CALLS = process.env.OPENAI_OVERRIDE_MAX_TOOL_CALLS ?
   parseInt(process.env.OPENAI_OVERRIDE_MAX_TOOL_CALLS) : undefined;
 const DEFAULT_TEMPERATURE = 0.2;
-const BAN_DURATION_YEARS = 1;
-const FAILED_EVALUATION_RETRY_MONTHS = 5;
-const CRACKPOT_RETRY_YEARS = 5;
 const OPEN_AI_FAKE = isConfigValueTrue(process.env.OPEN_AI_FAKE);
 
 /**
@@ -613,110 +608,15 @@ export class ScientistOnboardingRunner extends BaseOpenAIRunner {
     await this.initiateOpenAIRequest(task, onboardingPrompt, userPrompt, scientistCheckSchema, this.getModelOptions());
   }
 
-  private getRetryUntil(failureCategory: ScientistCheckResponse['failureCategory']): Date {
-    const retryUntil = new Date();
-
-    if (failureCategory === 'CRACKPOT') {
-      retryUntil.setFullYear(retryUntil.getFullYear() + CRACKPOT_RETRY_YEARS);
-      return retryUntil;
-    }
-
-    retryUntil.setMonth(retryUntil.getMonth() + FAILED_EVALUATION_RETRY_MONTHS);
-    return retryUntil;
-  }
-
   protected async onOutput(customId: string, output: ScientistCheckResponse): Promise<void> {
+    // Legacy web-only results may still arrive after an upgrade.
     await this.storeCanonicalResult(customId, output);
-    const userId = this.data.userId;
-    if (!userId) {
-      throw new TaskRunnerError('User ID is required for onboarding decisions', this.taskId, this.constructor.name);
-    }
-
-    const currentUser = await this.prisma.user.findUnique({
-      where: { id: userId },
-      select: {
-        name: true,
-        onboarded: true,
-        evaluationBlockedTill: true,
-        evaluationBlockReason: true
-      }
+    await TaskRunnerRegistry.completeTask(this.prisma, this.taskId, {
+      disposition: 'REVIEW_REQUIRED',
+      reason: 'Legacy open-web onboarding result requires review.'
     });
-
-    if (!currentUser) {
-      throw new TaskRunnerError(`User ${userId} was not found while applying onboarding outcome`, this.taskId, this.constructor.name);
-    }
-
-    const previousStatus = this.getEvaluationStatus(
-      currentUser.onboarded,
-      currentUser.evaluationBlockedTill,
-      currentUser.evaluationBlockReason
-    );
-
-    if (output.isActiveScientistOrFOSSDev) {
-      await this.prisma.user.update({
-        where: { id: userId },
-        data: {
-          onboarded: true,
-          evaluationBlockedTill: null,
-          evaluationBlockReason: null
-        }
-      });
-      await this.notifyStatusChangeIfNeeded(userId, currentUser.name, previousStatus, 'ACTIVE_RESEARCHER');
-      await TaskRunnerRegistry.completeTask(this.prisma, this.taskId, output);
-      return;
-    }
-
-    const failureCategory = output.failureCategory === 'CRACKPOT'
-      ? 'CRACKPOT'
-      : 'NOT_ACTIVE_OR_WRITER';
-    const retryUntil = this.getRetryUntil(failureCategory);
-
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: {
-        onboarded: false,
-        shareInGDP: null,
-        evaluationBlockedTill: retryUntil,
-        evaluationBlockReason: failureCategory
-      }
-    });
-
-    const nextStatus = failureCategory === 'CRACKPOT'
-      ? 'CRACKPOT'
-      : 'NOT_ACTIVE_OR_WRITER';
-    await this.notifyStatusChangeIfNeeded(userId, currentUser.name, previousStatus, nextStatus);
-
-    await TaskRunnerRegistry.markTaskAsCancelled(this.prisma, this.taskId);
   }
 
-  private getEvaluationStatus(
-    onboarded: boolean,
-    evaluationBlockedTill: Date | null,
-    evaluationBlockReason: string | null
-  ): 'ACTIVE_RESEARCHER' | 'CRACKPOT' | 'NOT_ACTIVE_OR_WRITER' {
-    if (onboarded) {
-      return 'ACTIVE_RESEARCHER';
-    }
-
-    if (evaluationBlockedTill && evaluationBlockedTill > new Date() && evaluationBlockReason === 'CRACKPOT') {
-      return 'CRACKPOT';
-    }
-
-    return 'NOT_ACTIVE_OR_WRITER';
-  }
-
-  private async notifyStatusChangeIfNeeded(
-    userId: number,
-    userName: string | null,
-    previousStatus: 'ACTIVE_RESEARCHER' | 'CRACKPOT' | 'NOT_ACTIVE_OR_WRITER',
-    nextStatus: 'ACTIVE_RESEARCHER' | 'CRACKPOT' | 'NOT_ACTIVE_OR_WRITER'
-  ): Promise<void> {
-    if (previousStatus === nextStatus) {
-      return;
-    }
-
-    await emailService.sendEvaluationStatusChangeEmail(userId, userName, previousStatus, nextStatus);
-  }
 }
 
 /**
@@ -850,55 +750,6 @@ export class PromptInjectionRunner extends RunnerWithRandomizedPrompt {
   }
 
   /**
-   * Handle the case when prompt injection is detected
-   * Bans the user and marks the task as CANCELLED
-   * @param task - The task to process
-   * @param reason - Reason for injection detection
-   */
-  private async handleInjectionDetected(task: TaskWithDependencies, reason: string): Promise<void> {
-    const userId = this.data.userId;
-    if (!userId) {
-      throw new TaskRunnerError('User ID is required for banning when injection is detected', task.id, this.constructor.name);
-    }
-
-    // Ban user for specified duration
-    const banUntil = new Date();
-    banUntil.setFullYear(banUntil.getFullYear() + BAN_DURATION_YEARS);
-
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: {
-        bannedTill: banUntil
-      }
-    });
-
-    // Mark task as CANCELLED (not COMPLETED) since injection was detected
-    await this.prisma.task.update({ // seems to have superfluous parameters.
-      where: { id: task.id },
-      data: {
-        status: 'CANCELLED',
-        runnerData: JSON.stringify({
-          ...this.data,
-          hasPromptInjectionOrPlagiarism: true,
-          why: reason,
-          bannedUntil: banUntil.toISOString(),
-          reason: 'Prompt injection detected - user banned',
-          cancelledAt: new Date().toISOString()
-        })
-      }
-    });
-
-    await deleteTaskIfOrphaned(this.prisma, task.id);
-
-    this.log('info', `🚫 Prompt injection detected - user banned and task cancelled`, {
-      taskId: task.id,
-      userId,
-      bannedUntil: banUntil.toISOString(),
-      reason
-    });
-  }
-
-  /**
    * Execute the prompt injection detection task
    * @param task - The task to process
    */
@@ -978,13 +829,10 @@ export class PromptInjectionRunner extends RunnerWithRandomizedPrompt {
 
   protected async onOutput(customId: string, output: any): Promise<void> {
     await this.storeCanonicalResult(customId, output);
-    if (output.hasPromptInjectionOrPlagiarism) {
-      // Get the task to pass to handleInjectionDetected
-      const task = await this.getTaskWithDependencies(this.taskId);
-      await this.handleInjectionDetected(task, output.why || 'Prompt injection detected');
-    } else {
-      await TaskRunnerRegistry.completeTask(this.prisma, this.taskId, output);
-    }
+    await TaskRunnerRegistry.completeTask(this.prisma, this.taskId, {
+      disposition: output.hasPromptInjectionOrPlagiarism === true ? 'REVIEW_REQUIRED' : 'RECORDED',
+      reason: 'A source flag alone cannot establish participant attribution.'
+    });
   }
 }
 

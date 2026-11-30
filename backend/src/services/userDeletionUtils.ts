@@ -38,6 +38,7 @@ export function makeUserSoftDeletePayload(deletionTimestamp: Date) {
     icpAddress: null,
     orcidId: null,
     githubHandle: null,
+    githubAccountId: null,
     bitbucketHandle: null,
     gitlabHandle: null,
     onboarded: false,

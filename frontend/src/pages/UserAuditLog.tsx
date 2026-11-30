@@ -281,11 +281,15 @@ export default function UserAuditLog() {
                                             </section>
                                         )}
                                         <div className={`rationale-text ${status}`}>
-                                            <h3>Rationale</h3>
-                                            <div
-                                                className="markdown-content"
-                                                dangerouslySetInnerHTML={{ __html: markdownToHtml(assessment.text) }}
-                                            />
+                                            <h3>{assessment.isNoRecommendation ? 'Explanation' : 'Rationale'}</h3>
+                                            {assessment.isNoRecommendation ? (
+                                                <p>{assessment.text}</p>
+                                            ) : (
+                                                <div
+                                                    className="markdown-content"
+                                                    dangerouslySetInnerHTML={{ __html: markdownToHtml(assessment.text) }}
+                                                />
+                                            )}
                                         </div>
                                         {assessment.sources && assessment.sources.length > 0 && (
                                             <section className="sources-section">

@@ -1,3 +1,4 @@
+import type { AiResult } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
 import emailService from './EmailService.js';
 import { GlobalDataService } from './GlobalDataService.js';
@@ -21,6 +22,16 @@ interface AssessmentPagination {
 interface PaginatedAssessments {
   items: any[];
   pagination: AssessmentPagination;
+}
+
+function getRestrictedFailureExplanation(results: AiResult[], reason: string | null): string | undefined {
+  const status = reason === 'BASELINE_UNAVAILABLE' ? 'REVIEW_REQUIRED' : reason;
+  const [latest] = results
+    .filter(result => result.resultKind === 'worth_restricted' && result.status === status)
+    .sort((a, b) => b.id - a.id);
+  const payload = latest?.result;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return undefined;
+  return typeof payload.explanation === 'string' ? payload.explanation.trim() || undefined : undefined;
 }
 
 function getModelVersion(requestData: string): string | undefined {
@@ -291,12 +302,17 @@ export class BanVotingService {
 
     for (const task of tasks) {
       if (task.runnerClassName === RESEARCH_EVALUATION_RUNNER) {
-        const disposition = summarizeResearchTask(task)?.status;
+        const evaluation = summarizeResearchTask(task);
+        const disposition = evaluation?.status;
         const timestamp = task.completedAt ?? task.createdAt;
         if (disposition === 'NO_RECOMMENDATION' || disposition === 'CANCELLED') {
           results.push({
             text: disposition === 'NO_RECOMMENDATION'
-              ? 'The evaluation finished without a verified recommendation.'
+              ? obfuscateEmailsInValue(
+                  getRestrictedFailureExplanation(task.aiResults, evaluation?.reason ?? null) ??
+                    'No explanation was recorded for this evaluation.',
+                  userEmails,
+                )
               : 'This evaluation was interrupted.',
             sources: [],
             timestamp,

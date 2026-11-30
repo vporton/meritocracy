@@ -263,6 +263,7 @@ test('An evaluation without a recommendation has a dated audit entry without pub
   const audit = await BanVotingService.getUserAssessments(participant.id);
   assert.equal(audit.length, 1);
   assert.equal(audit[0].isNoRecommendation, true);
+  assert.match(audit[0].text, /^No eligible public works/);
   assert.equal(audit[0].timestamp.getTime(), (await result(task)).completedAt?.getTime());
   assert.deepEqual(audit[0].sources, []);
   assert.equal(audit[0].worthValues, undefined);
@@ -291,7 +292,27 @@ test('Completed historical evaluations show a final outcome instead of a pending
   const audit = await BanVotingService.getUserAssessments(participant.id);
   assert.equal(audit[0].isNoRecommendation, true);
   assert.equal(audit[0].isPending, undefined);
+  assert.equal(audit[0].text, 'No explanation was recorded for this evaluation.');
   const [log] = await new DBLogsService(prisma).getUserLogs(participant.id, { type: 'openai' });
   assert.equal(log.status, 'discarded');
   assert.equal(log.details.result.disposition, 'DISCARDED');
+});
+
+test('The public audit uses the latest restricted explanation after a retry and redacts the participant email', async () => {
+  const participant = await user({ email: 'research-owner@example.com' });
+  const task = await enqueue(participant);
+  await worker({ invalid: 'restricted', suspect: 'open' }).job.execute(task);
+  const restricted = (await result(task)).aiResults
+    .filter(row => row.resultKind === 'worth_restricted')
+    .sort((a, b) => b.id - a.id);
+  assert.equal(restricted.length, 2);
+  await prisma.aiResult.update({
+    where: { id: restricted[0].id },
+    data: { result: { explanation: 'The second restricted request failed for research-owner@example.com.' } },
+  });
+
+  const [entry] = await BanVotingService.getUserAssessments(participant.id);
+  assert.match(entry.text, /^The second restricted request failed/);
+  assert.ok(!entry.text.includes('research-owner@example.com'));
+  assert.deepEqual(entry.sources, []);
 });

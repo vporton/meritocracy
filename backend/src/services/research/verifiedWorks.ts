@@ -172,7 +172,19 @@ export class VerifiedWorks {
     return works;
   }
 
-  private async readPublication(work: Extract<Work, { provider: 'orcid' }>, signal: AbortSignal): Promise<Document> {
+  private async crossrefRecord(doi: string, signal: AbortSignal) {
+    const response = await this.json('https://api.crossref.org/works/' + doiPath(doi), signal, undefined, true);
+    if (response && field(response.message?.DOI).toLowerCase() !== doi) {
+      throw new EvidenceError('INVALID_PROVIDER_RESPONSE');
+    }
+    return response?.message;
+  }
+
+  private async readPublication(
+    work: Extract<Work, { provider: 'orcid' }>,
+    signal: AbortSignal,
+    getCrossrefRecord: (doi: string) => Promise<any>,
+  ): Promise<Document> {
     const record = await this.json(this.orcidApi + '/' + work.orcid + '/work/' + work.code, signal, 'orcid');
     if (!isPublicOrcidWork(record?.visibility) || record?.['put-code'] !== work.code || doiFrom(record) !== work.doi) {
       throw new EvidenceError('INVALID_PROVIDER_RESPONSE');
@@ -190,9 +202,7 @@ export class VerifiedWorks {
     }
 
     const canonical = 'https://doi.org/' + doiPath(work.doi);
-    const crossref = await this.json('https://api.crossref.org/works/' + doiPath(work.doi), signal, undefined, true);
-    const message = crossref?.message;
-    if (crossref && field(message?.DOI).toLowerCase() !== work.doi) throw new EvidenceError('INVALID_PROVIDER_RESPONSE');
+    const message = await getCrossrefRecord(work.doi);
     const abstract = plainText(field(message?.abstract, 15_000));
     const primary = field(message?.resource?.primary?.URL, 2048);
     const registered = Array.isArray(message?.link) ? message.link.slice(0, 20)
@@ -215,8 +225,9 @@ export class VerifiedWorks {
       .map(entry => entry.pmcid))];
     const arxiv = /^10\.48550\/arxiv\.(\d{4}\.\d{4,5}(?:v\d+)?)$/.exec(work.doi);
     const exactUrl = arxiv ? 'https://arxiv.org/html/' + arxiv[1] : ids.length === 1 ? this.pmcTextUrl(ids[0]) : undefined;
-    let fullText = exactUrl ? await this.readExactPublication(exactUrl, signal) : undefined;
+    let fullText: string | undefined;
     try {
+      fullText = exactUrl ? await this.readExactPublication(exactUrl, signal) : undefined;
       if (!fullText && registered.length) {
         fullText = await readDoiText(this.http, canonical, registered, AbortSignal.any([signal, AbortSignal.timeout(12_000)]));
       }
@@ -290,11 +301,64 @@ export class VerifiedWorks {
     const manifest = new Map<string, Work>(works.map(work => [randomUUID(), work]));
     const documents = new Map<string, Document>();
     const trees = new Map<string, RepoTree>();
+    const triedDocuments = new Set<string>();
+    const unavailableWorks = new Set<string>();
+    const crossrefRecords = new Map<string, unknown>();
     const sources = new Set<string>();
     const excerpts: string[] = [];
     let providerFailure = false;
 
+    function describeWork(work_id: string, work: Work) {
+      return {
+        work_id, title: work.title, description: work.description, provider: work.provider,
+        ...(work.provider === 'orcid' && work.doi ? { doi: work.doi } : {}),
+      };
+    }
+
+    function unreadWorks() {
+      return [...manifest].filter(([id, work]) => {
+        if (unavailableWorks.has(id)) return false;
+        if (work.provider === 'orcid') return !triedDocuments.has(id + ':');
+        const tree = trees.get(id);
+        return !tree || tree.files.some(file => !triedDocuments.has(id + ':' + file.path));
+      });
+    }
+
+    const getCrossrefRecord = async (doi: string, requestSignal = signal) => {
+      if (crossrefRecords.has(doi)) return crossrefRecords.get(doi);
+      const record = await this.crossrefRecord(doi, requestSignal);
+      crossrefRecords.set(doi, record);
+      return record;
+    };
+
     return {
+      get hasUnreadWorks() { return unreadWorks().length > 0; },
+      suggestWorkReads: async () => {
+        const candidates = unreadWorks().slice(0, pageSize);
+        // Look up only a few exact DOI records, and only when the model needs
+        // another candidate. It still selects which work and files to read.
+        const lookup = AbortSignal.any([signal, AbortSignal.timeout(2_500)]);
+        await Promise.all(candidates.filter(([, work]) => work.provider === 'orcid' && work.doi)
+          .slice(0, 4).map(async ([, work]) => {
+            if (work.provider === 'orcid' && work.doi) await getCrossrefRecord(work.doi, lookup).catch(() => undefined);
+          }));
+        return candidates.map(([id, work]) => {
+          const hint = work.provider === 'orcid' && work.doi
+            ? crossrefRecords.get(work.doi) as { abstract?: unknown; resource?: { primary?: { URL?: unknown } } } | undefined
+            : undefined;
+          const paths = trees.get(id)?.files
+            .filter(file => !triedDocuments.has(id + ':' + file.path)).slice(0, 4).map(file => file.path);
+          return {
+            ...describeWork(id, work),
+            ...(field(hint?.abstract).trim() ? { abstract_available: true } : {}),
+            ...(hint?.resource?.primary?.URL ? { registered_publisher: true } : {}),
+            ...(paths?.length ? { suggested_paths: paths } : {}),
+          };
+        }).sort((a, b) =>
+          Number(Boolean(b.abstract_available)) - Number(Boolean(a.abstract_available)) ||
+          Number(Boolean(b.registered_publisher || b.suggested_paths)) -
+          Number(Boolean(a.registered_publisher || a.suggested_paths)));
+      },
       sources,
       excerpts,
       get providerFailure() { return providerFailure; },
@@ -312,11 +376,10 @@ export class VerifiedWorks {
           const { query, offset } = args.data;
           const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
           const matches = [...manifest].filter(([, work]) => terms.every(term =>
-            (work.title + ' ' + work.description + ' ' + work.provider).toLowerCase().includes(term)));
+            (work.title + ' ' + work.description + ' ' + work.provider + ' ' +
+              (work.provider === 'orcid' ? work.doi ?? '' : '')).toLowerCase().includes(term)));
           return {
-            works: matches.slice(offset, offset + pageSize).map(([work_id, work]) => ({
-              work_id, title: work.title, description: work.description, provider: work.provider,
-            })),
+            works: matches.slice(offset, offset + pageSize).map(([id, work]) => describeWork(id, work)),
             next_offset: offset + pageSize < matches.length ? offset + pageSize : null,
           };
         }
@@ -329,8 +392,8 @@ export class VerifiedWorks {
           return { error: 'OUTSIDE_MANIFEST' };
         }
 
+        const cacheKey = work_id + ':' + (path ?? '');
         try {
-          const cacheKey = work_id + ':' + (path ?? '');
           let document = documents.get(cacheKey);
           if (!document && work.provider === 'github') {
             let tree = trees.get(work_id);
@@ -352,9 +415,12 @@ export class VerifiedWorks {
               hasFullText: true,
             };
           }
-          if (!document && work.provider === 'orcid') document = await this.readPublication(work, signal);
+          if (!document && work.provider === 'orcid') {
+            document = await this.readPublication(work, signal, getCrossrefRecord);
+          }
           if (!document) return { error: 'UNAVAILABLE' };
           documents.set(cacheKey, document);
+          if (offset === 0 || !document.text.trim()) triedDocuments.add(cacheKey);
           const text = document.text.slice(offset, offset + excerptSize);
           if (text.trim()) {
             sources.add(document.provenance);
@@ -369,6 +435,8 @@ export class VerifiedWorks {
           };
         } catch {
           providerFailure = true;
+          triedDocuments.add(cacheKey);
+          if (work.provider === 'github' && !trees.has(work_id)) unavailableWorks.add(work_id);
           return { error: 'PROVIDER_UNAVAILABLE' };
         }
       },

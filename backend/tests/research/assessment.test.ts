@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { ResponseInput } from 'openai/resources/responses/responses';
+import type { ResponseInput, ResponseOutputItem } from 'openai/resources/responses/responses';
 import { AssessmentModel, makeRun, MAX_RESEARCH_TURNS, selectAssessment } from '../../src/services/research/assessment.js';
 import { evidenceUrl, publicAddress, readDoiText, type EvidenceHttp } from '../../src/services/research/publicEvidenceHttp.js';
 import { account, date, modelFixture, positiveSource, providerFixture, reportedSource, score } from './fixtures.js';
@@ -61,6 +61,70 @@ test('An unavailable literature index does not discard evidence from an exact pu
   const result = await model.restricted(works.scope(manifest, signal), account, gdp, date, signal);
   assert.equal(result.status, 'VALID');
   assert.ok(result.sources.includes('https://doi.org/10.4040/example'));
+});
+
+test('Restricted research continues after a premature result and a linked work without text', async () => {
+  const { works, requests } = providerFixture({ firstPaperUnreadable: true });
+  const manifest = await works.snapshot({ ...account, githubHandle: null, githubAccountId: null }, signal);
+  const scope = works.scope(manifest, signal);
+  let turn = 0;
+  const model = new AssessmentModel(async payload => {
+    const step = turn++;
+    const reply = (item: ResponseOutputItem) => ({
+      id: 'reply-' + step, status: 'completed' as const, output: [item],
+    });
+    const call = (name: string, args: object) => reply({
+      type: 'function_call', call_id: 'call-' + step, name, arguments: JSON.stringify(args),
+    });
+    const message = (value: object) => reply({
+      type: 'message', id: 'msg-' + step, status: 'completed', role: 'assistant',
+      content: [{ type: 'output_text', text: JSON.stringify(value), annotations: [] }],
+    });
+
+    if (step === 0) return call('search_verified_works', { query: '', offset: 0 });
+    if (step === 1) return message(score(0, false));
+    const input = payload.input as ResponseInput;
+    if (step === 2 || step === 3) {
+      assert.deepEqual(payload.tool_choice, { type: 'function', name: 'read_verified_work' });
+      const hints = input.findLast(item => 'role' in item && item.role === 'user' &&
+        typeof item.content === 'string' && item.content.includes('unread_works'));
+      assert.ok(hints && 'content' in hints && typeof hints.content === 'string');
+      const options = JSON.parse(hints.content).unread_works as { work_id: string; title: string; abstract_available?: boolean }[];
+      assert.equal(options.length, step === 2 ? 2 : 1);
+      assert.equal(options[0].abstract_available, true);
+      const chosen = step === 2 ? options.find(work => work.title === 'Selected paper')! : options[0];
+      return call('read_verified_work', { work_id: chosen.work_id, path: null, offset: 0 });
+    }
+    if (step === 4) return message(score(0.0001));
+    return message({ concern: false, why: 'The linked publication contains substantive evidence.' });
+  }, { model: 'mock', reasoning: null, webCalls: 1, fake: false });
+
+  const restricted = await model.restricted(scope, account, gdp, date, signal);
+  assert.equal(restricted.status, 'VALID');
+  assert.equal(restricted.assessment?.worthAsFractionOfGDP, 0.0001);
+  assert.ok(requests.some(request => request.url.includes('/work/1')));
+  assert.ok(requests.some(request => request.url.includes('/work/2')));
+  assert.deepEqual(restricted.sources, ['https://doi.org/10.4040/example']);
+});
+
+test('The restricted run reports unreadable evidence after checking the last linked work', async () => {
+  const { works } = providerFixture({ firstPaperUnreadable: true });
+  const manifest = (await works.snapshot(account, signal)).filter(work => work.title === 'Selected paper');
+  const scope = works.scope(manifest, signal);
+  const { works: [work] } = await scope.dispatch('search_verified_works', '{"query":"","offset":0}') as {
+    works: { work_id: string }[];
+  };
+  let calls = 0;
+  const model = new AssessmentModel(async () => ({
+    id: 'reply-' + ++calls, status: 'completed', output: [{
+      type: 'function_call', call_id: 'read-' + calls, name: 'read_verified_work',
+      arguments: JSON.stringify({ work_id: work.work_id, path: null, offset: 0 }),
+    }],
+  }), { model: 'mock', reasoning: null, webCalls: 1, fake: false });
+  const restricted = await model.restricted(scope, account, gdp, date, signal);
+  assert.equal(restricted.status, 'NO_VERIFIED_EVIDENCE');
+  assert.equal(calls, 1);
+  assert.match(restricted.explanation ?? '', /linked works were checked/);
 });
 
 test('Snapshots cannot be extended with a URL, another run’s ID, symlinks or unlisted paths', async () => {
@@ -182,7 +246,39 @@ test('Time limits, failed integrity checks, and tool budgets fail closed', async
     }],
   }), { model: 'mock', reasoning: null, webCalls: 1, fake: false });
   assert.match((await endless.restricted(works.scope(manifest, signal), account, gdp, date, signal)).explanation ?? '', /budget/);
-  assert.equal(count, MAX_RESEARCH_TURNS);
+  assert.equal(count, MAX_RESEARCH_TURNS - 1);
+});
+
+test('The last research turn scores evidence already read before the tool budget expires', async () => {
+  const { works } = providerFixture();
+  const scope = works.scope(await works.snapshot(account, signal), signal);
+  const { works: [work] } = await scope.dispatch('search_verified_works', '{"query":"","offset":0}') as {
+    works: { work_id: string }[];
+  };
+  let calls = 0;
+  const model = new AssessmentModel(async payload => {
+    const step = calls++;
+    let item: ResponseOutputItem;
+    if (step >= MAX_RESEARCH_TURNS - 1) {
+      assert.deepEqual(payload.tools, []);
+      const result = step === MAX_RESEARCH_TURNS - 1
+        ? score(0.0001) : { concern: false, why: 'The publication supports the score.' };
+      item = {
+        type: 'message', id: 'msg-' + step, role: 'assistant', status: 'completed',
+        content: [{ type: 'output_text', text: JSON.stringify(result), annotations: [] }],
+      };
+    } else {
+      item = {
+        type: 'function_call', call_id: 'call-' + step,
+        name: step === 0 ? 'read_verified_work' : 'search_verified_works',
+        arguments: JSON.stringify(step === 0 ? { work_id: work.work_id, path: null, offset: 0 } : { query: '', offset: 0 }),
+      };
+    }
+    return { id: 'reply-' + step, status: 'completed' as const, output: [item] };
+  }, { model: 'mock', reasoning: null, webCalls: 1, fake: false });
+  const restricted = await model.restricted(scope, account, gdp, date, signal);
+  assert.equal(restricted.status, 'VALID');
+  assert.equal(calls, MAX_RESEARCH_TURNS + 1); // The final integrity check is separate.
 });
 
 test('Fake mode exercises selection without provider or Responses API requests', async () => {

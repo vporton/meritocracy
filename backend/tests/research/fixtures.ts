@@ -17,28 +17,33 @@ const registeredArticle = 'https://publisher.example/articles/example';
 const recordBase = 'https://pub.orcid.org/v3.0/' + orcid;
 const repoBase = 'https://api.github.com/repos/current-login/research';
 const doiId = '10.4040/example';
+const unreadableDoi = '10.4040/unreadable';
 const doi = 'https://doi.org/' + doiId;
 
-const entry = (title: string, id: number) => ({
+const entry = (title: string, id: number, workDoi = doiId) => ({
   title: { title: { value: title } }, visibility: 'public', 'put-code': id,
-  'external-ids': { 'external-id': [{ 'external-id-type': 'doi', 'external-id-value': doiId, 'external-id-relationship': 'self' }] },
+  'external-ids': { 'external-id': [{ 'external-id-type': 'doi', 'external-id-value': workDoi, 'external-id-relationship': 'self' }] },
 });
 const owned = { id: 30, owner: { id: 42 }, name: 'research', private: false, fork: false, visibility: 'public', license: { spdx_id: 'MIT' } };
 const json = (value: unknown) => ({ status: 200, type: 'application/json', text: JSON.stringify(value) });
 
-export function providerFixture(options: { empty?: boolean; fail?: boolean; pmcUnavailable?: boolean } = {}) {
+export function providerFixture(options: { empty?: boolean; fail?: boolean; pmcUnavailable?: boolean; firstPaperUnreadable?: boolean } = {}) {
   const requests: { url: string; token?: string }[] = [];
+  const firstPaper = entry('Selected paper', 1, options.firstPaperUnreadable ? unreadableDoi : doiId);
+  const secondPaper = entry('Unselected paper', 2);
   const http: EvidenceHttp = async (url, { token }) => {
     requests.push({ url, token });
     if (options.fail) throw new Error('Test provider timeout');
     if (url === recordBase + '/works') return json({ group: options.empty ? [] : [
-      { 'work-summary': [entry('Selected paper', 1)] },
-      { 'work-summary': [entry('Unselected paper', 2)] },
+      { 'work-summary': [firstPaper] },
+      { 'work-summary': [secondPaper] },
       { 'work-summary': [{ ...entry('Restricted visibility', 3), visibility: 'limited' }] },
     ] });
-    if (url === recordBase + '/work/1') return json({ ...entry('Selected paper', 1), url: { value: 'https://unrelated.example/other-paper' } });
+    if (url === recordBase + '/work/1') return json({ ...firstPaper, url: { value: 'https://unrelated.example/other-paper' } });
+    if (url === recordBase + '/work/2') return json(secondPaper);
+    if (url === 'https://api.crossref.org/works/' + unreadableDoi) return { status: 404, type: 'text/plain', text: '' };
     if (url === 'https://api.crossref.org/works/' + doiId) return json({ message: {
-      DOI: doiId, author: [{ ORCID: 'https://orcid.org/' + orcid }],
+      DOI: doiId, abstract: 'A verified academic abstract.', author: [{ ORCID: 'https://orcid.org/' + orcid }],
       resource: { primary: { URL: registeredArticle } },
     } });
     if (url.startsWith('https://www.ebi.ac.uk/europepmc/webservices/rest/search?')) {

@@ -1,4 +1,5 @@
-import { PrismaClient } from '@prisma/client';
+import type { Prisma, PrismaClient } from '@prisma/client';
+import { RESEARCH_EVALUATION_RUNNER, userResearchTasks } from './research/evaluationJob.js';
 
 export interface DBLogEntry {
   id: string;
@@ -54,8 +55,11 @@ export class DBLogsService {
 
     // Get OpenAI logs
     if (!filter.type || filter.type === 'openai') {
-      const openaiLogs = await this.getOpenAILogs(filter);
-      logs.push(...openaiLogs);
+      const [openaiLogs, researchLogs] = await Promise.all([
+        this.getOpenAILogs(filter),
+        this.getResearchLogs(filter),
+      ]);
+      logs.push(...openaiLogs, ...researchLogs);
     }
 
     // Get Task logs
@@ -179,6 +183,46 @@ export class DBLogsService {
       status: result?.status.toLowerCase() ?? (log.responseReceived ? 'completed' : 'pending'),
       error: log.errorMessage || undefined
     };
+    });
+  }
+
+  private async getResearchLogs(filter: LogsFilter): Promise<DBLogEntry[]> {
+    const task: Prisma.TaskWhereInput = filter.userId
+      ? userResearchTasks(filter.userId)
+      : { runnerClassName: RESEARCH_EVALUATION_RUNNER, isDeleted: false };
+    const outcomes = await this.prisma.aiResult.findMany({
+      where: {
+        resultKind: { in: ['worth_restricted', 'worth_open'] },
+        task,
+        taskId: filter.taskId,
+        createdAt: { gte: filter.startDate, lte: filter.endDate },
+      },
+      include: {
+        task: { select: { runnerData: true } },
+        sources: { select: { url: true }, orderBy: { ordinal: 'asc' } },
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: Math.min((filter.offset ?? 0) + (filter.limit ?? 100), 1000),
+    });
+
+    return outcomes.map(outcome => {
+      // Research tasks serialize the participant ID as their first property.
+      const match = outcome.task?.runnerData?.match(/^\{"userId":(\d+),/);
+      return {
+        id: 'research-result-' + outcome.id,
+        type: 'openai',
+        action: outcome.resultKind === 'worth_restricted' ? 'Restricted research assessment' : 'Open-web research assessment',
+        timestamp: outcome.createdAt,
+        userId: match ? Number(match[1]) : undefined,
+        taskId: outcome.taskId ?? undefined,
+        status: outcome.status.toLowerCase(),
+        error: outcome.errorMessage ?? undefined,
+        details: {
+          runId: outcome.customId,
+          result: outcome.result,
+          sources: outcome.sources.map(source => source.url),
+        },
+      };
     });
   }
 

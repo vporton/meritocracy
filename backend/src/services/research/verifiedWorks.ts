@@ -37,6 +37,10 @@ export function validRepositoryPath(path: string): boolean {
 const textFile = /(?:^|\/)(?:readme|license|copying|makefile)(?:\.[\w-]+)?$|\.(?:md|rst|txt|adoc|js|jsx|ts|tsx|py|rs|go|java|kt|c|cpp|h|hpp|cs|rb|sh|sol|mo|r|jl|scala|ml|hs|swift|tex|toml)$/i;
 const excludedFiles = /(?:^|\/)(?:\.git|\.github|\.env|node_modules|vendor|dist|build)(?:[./]|$)|(?:^|\/)(?:credentials|secrets?|id_rsa)(?:[./]|$)/i;
 
+function isPublicOrcidWork(visibility: unknown): boolean {
+  return visibility === 'public' || visibility === 'PUBLIC';
+}
+
 function doiFrom(record: any): string | undefined {
   const ids = record?.['external-ids']?.['external-id'];
   if (!Array.isArray(ids)) return undefined;
@@ -123,7 +127,7 @@ export class VerifiedWorks {
       const summaries = group?.['work-summary'];
       if (!Array.isArray(summaries)) continue;
       const entry = summaries.find((work: any) =>
-        work?.visibility === 'PUBLIC' && Number.isSafeInteger(work?.['put-code']) && work['put-code'] > 0
+        isPublicOrcidWork(work?.visibility) && Number.isSafeInteger(work?.['put-code']) && work['put-code'] > 0
       );
       const title = field(entry?.title?.title?.value);
       if (!title) continue;
@@ -170,7 +174,7 @@ export class VerifiedWorks {
 
   private async readPublication(work: Extract<Work, { provider: 'orcid' }>, signal: AbortSignal): Promise<Document> {
     const record = await this.json(this.orcidApi + '/' + work.orcid + '/work/' + work.code, signal, 'orcid');
-    if (record?.visibility !== 'PUBLIC' || record?.['put-code'] !== work.code || doiFrom(record) !== work.doi) {
+    if (!isPublicOrcidWork(record?.visibility) || record?.['put-code'] !== work.code || doiFrom(record) !== work.doi) {
       throw new EvidenceError('INVALID_PROVIDER_RESPONSE');
     }
     const description = plainText(field(record['short-description'], 10_000));
@@ -198,7 +202,12 @@ export class VerifiedWorks {
 
     // Europe PMC binds an exact DOI to a public full-text XML resource.
     const query = new URLSearchParams({ query: 'DOI:"' + work.doi + '"', format: 'json', pageSize: '5' });
-    const pmc = await this.json('https://www.ebi.ac.uk/europepmc/webservices/rest/search?' + query, signal);
+    const pmc = await this.json('https://www.ebi.ac.uk/europepmc/webservices/rest/search?' + query, signal)
+      .catch(() => {
+        // The DOI and ORCID evidence remain usable when this extra index is unavailable.
+        signal.throwIfAborted();
+        return { resultList: { result: [] } };
+      });
     const results = pmc?.resultList?.result;
     if (!Array.isArray(results)) throw new EvidenceError('INVALID_PROVIDER_RESPONSE');
     const ids = [...new Set<string>(results
@@ -212,9 +221,10 @@ export class VerifiedWorks {
         fullText = await readDoiText(this.http, canonical, registered, AbortSignal.any([signal, AbortSignal.timeout(12_000)]));
       }
     } catch (error) {
-      // Redirects outside this exact record are denied. The registry abstract
-      // remains usable and the model can try other works on the manifest.
-      if (!(error instanceof EvidenceError) || error.code !== 'UNSAFE_DESTINATION') throw error;
+      // A publisher failure cannot erase the exact record's available abstract.
+      signal.throwIfAborted();
+      if (!abstract && !description &&
+          (!(error instanceof EvidenceError) || error.code !== 'UNSAFE_DESTINATION')) throw error;
     }
     const authors = Array.isArray(message?.author) ? message.author : [];
     const linkedAuthor = authors.some(author => typeof author?.ORCID === 'string' &&

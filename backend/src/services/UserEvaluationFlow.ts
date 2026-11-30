@@ -4,8 +4,8 @@ import { enqueueResearchEvaluation, summarizeResearchTask, userResearchTasks } f
 export class UserEvaluationFlow {
   constructor(private readonly prisma: PrismaClient) {}
 
-  createEvaluationFlow(userId: number): Promise<number> {
-    return enqueueResearchEvaluation(this.prisma, userId);
+  createEvaluationFlow(userId: number, options?: { force?: boolean }): Promise<number> {
+    return enqueueResearchEvaluation(this.prisma, userId, options);
   }
 
   async getEvaluationResult(userId: number) {

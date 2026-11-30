@@ -1,7 +1,7 @@
 import { prisma } from '../lib/prisma.js';
 import emailService from './EmailService.js';
 import { GlobalDataService } from './GlobalDataService.js';
-import { RESEARCH_EVALUATION_RUNNER } from './research/evaluationJob.js';
+import { RESEARCH_EVALUATION_RUNNER, summarizeResearchTask } from './research/evaluationJob.js';
 import { getUserEmailAddresses, obfuscateEmailsInValue } from './userEmailUtils.js';
 
 interface AssessmentWorthValue {
@@ -290,6 +290,32 @@ export class BanVotingService {
     const results: any[] = [];
 
     for (const task of tasks) {
+      if (task.runnerClassName === RESEARCH_EVALUATION_RUNNER) {
+        const disposition = summarizeResearchTask(task)?.status;
+        const timestamp = task.completedAt ?? task.createdAt;
+        if (disposition === 'REVIEW_REQUIRED' || disposition === 'CANCELLED') {
+          results.push({
+            text: disposition === 'REVIEW_REQUIRED'
+              ? 'This evaluation needs review before its recommendation can be applied.'
+              : 'This evaluation was interrupted.',
+            sources: [],
+            timestamp,
+            isUnderReview: disposition === 'REVIEW_REQUIRED',
+            isError: disposition === 'CANCELLED',
+          });
+          continue;
+        }
+        if (disposition === 'APPLIED') {
+          const { selection } = JSON.parse(task.runnerData!);
+          results.push({
+            text: selection.explanation,
+            sources: [],
+            timestamp,
+            worthValues: this.extractWorthValues(selection.selected, worldGdp),
+            isApplied: true,
+          });
+        }
+      }
       if (task.aiResults.length === 0) {
         if (task.status === 'NOT_STARTED' || task.status === 'INITIATED') {
           results.push({
@@ -331,6 +357,7 @@ export class BanVotingService {
             sources: obfuscateEmailsInValue([...new Set(sources)], userEmails),
             timestamp: task.completedAt || aiResult.createdAt,
             worthValues,
+            isSample: aiResult.resultKind === 'worth_restricted' || aiResult.resultKind === 'worth_open',
             modelVersion: typeof response.model === 'string' ? response.model : openaiLog ? getModelVersion(openaiLog.requestData) : undefined,
             isError: task.status === 'CANCELLED'
           });

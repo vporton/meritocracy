@@ -81,7 +81,7 @@ router.post('/trigger-re-worth-assessment', requireAdmin, async (_req, res) => {
     try {
         const result = await cronService.runQuarterlyEvaluation(true);
         res.json({
-            message: 'Quarterly active-user review and re-worth-assessment triggered successfully',
+            message: 'Reevaluation run finished',
             result
         });
     } catch (error) {

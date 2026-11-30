@@ -54,6 +54,15 @@ test('Fresh restricted tool context reads only model-selected works; open resear
   }
 });
 
+test('An unavailable literature index does not discard evidence from an exact public ORCID work', async () => {
+  const { works } = providerFixture({ pmcUnavailable: true });
+  const manifest = await works.snapshot(account, signal);
+  const { model } = modelFixture();
+  const result = await model.restricted(works.scope(manifest, signal), account, gdp, date, signal);
+  assert.equal(result.status, 'VALID');
+  assert.ok(result.sources.includes('https://doi.org/10.4040/example'));
+});
+
 test('Snapshots cannot be extended with a URL, another run’s ID, symlinks or unlisted paths', async () => {
   const { works, requests } = providerFixture();
   const manifest = await works.snapshot(account, signal);

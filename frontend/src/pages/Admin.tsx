@@ -80,12 +80,12 @@ const Admin: React.FC = () => {
         setMessage(null);
         try {
             const response = await adminApi.triggerReWorthAssessment(password);
-            const successful = response.data?.result?.successful ?? 0;
-            const failed = response.data?.result?.failed ?? 0;
-            const eligibleUsers = response.data?.result?.eligibleUsers ?? 0;
+            const { successful = 0, failed = 0, eligibleUsers = 0, reviewRequired = 0, pending = 0 } =
+                response.data.result ?? {};
             setMessage({
-                text: `${response.data.message}. Eligible: ${eligibleUsers}, successful: ${successful}, failed: ${failed}.`,
-                type: 'success'
+                text: response.data.message + '. Eligible: ' + eligibleUsers + ', applied: ' + successful +
+                    ', in review: ' + reviewRequired + ', pending: ' + pending + ', failed: ' + failed + '.',
+                type: failed ? 'error' : 'success'
             });
             checkStatus();
         } catch (error: any) {

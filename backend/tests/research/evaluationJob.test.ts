@@ -10,6 +10,8 @@ const { createPrismaClient, prisma: sharedPrisma } = await import('../../src/lib
 const { enqueueResearchEvaluation, ResearchEvaluationJob, summarizeResearchTask, userResearchTasks } =
   await import('../../src/services/research/evaluationJob.js');
 const { TaskManager } = await import('../../src/services/TaskManager.js');
+const { DBLogsService } = await import('../../src/services/DBLogsService.js');
+const { BanVotingService } = await import('../../src/services/BanVotingService.js');
 const prisma = createPrismaClient();
 const ids: number[] = [];
 
@@ -187,4 +189,48 @@ test('The normal scheduler supports fake mode and records two streams without ex
   assert.equal(saved.aiResults.length, 6);
   assert.ok(saved.aiResults.every(row => (row.result as { fake: boolean }).fake));
   assert.equal((await refresh(participant)).shareInGDP, 0.001);
+});
+
+test('A fresh reevaluation updates the share and appears in signed-in Logs and the public audit', async () => {
+  const participant = await user({ onboarded: true, shareInGDP: 0.00002 });
+  const other = await user({ orcidId: null, githubHandle: null, githubAccountId: null });
+  const otherTask = await enqueue(other);
+  await worker({ fake: true }).job.execute(otherTask);
+
+  const task = await enqueue(participant);
+  await worker({ b: 0.00015 }).job.execute(task);
+  assert.equal((await refresh(participant)).shareInGDP, 0.00015);
+  assert.equal(await enqueueResearchEvaluation(prisma, participant.id), task.id);
+
+  const forced = await enqueueResearchEvaluation(prisma, participant.id, { force: true });
+  assert.notEqual(forced, task.id);
+  assert.equal(await enqueueResearchEvaluation(prisma, participant.id, { force: true }), forced);
+
+  const logs = await new DBLogsService(prisma).getUserLogs(participant.id, { type: 'openai', startDate: task.createdAt });
+  assert.equal(logs.length, 6);
+  assert.ok(logs.every(log => log.userId === participant.id && log.taskId === task.id));
+  assert.deepEqual(new Set(logs.map(log => log.action)), new Set(['Restricted research assessment', 'Open-web research assessment']));
+  assert.ok(logs.some(log => log.details.sources.length > 0));
+
+  const audit = await BanVotingService.getUserAssessments(participant.id);
+  const applied = audit.find(assessment => assessment.isApplied);
+  assert.equal(applied?.worthValues.find(value => value.key === 'overall').fractionOfGDP, 0.00015);
+  assert.equal(applied?.timestamp.getTime(), (await result(task)).completedAt?.getTime());
+});
+
+test('A held reevaluation has a dated audit entry without publishing flagged findings or changing the share', async () => {
+  const participant = await user({ onboarded: true, shareInGDP: 0.00002 });
+  const task = await enqueue(participant);
+  await worker({ suspect: 'open' }, { empty: true }).job.execute(task);
+  assert.equal((await refresh(participant)).shareInGDP, 0.00002);
+
+  const logs = await new DBLogsService(prisma).getUserLogs(participant.id, { type: 'openai' });
+  assert.deepEqual(new Set(logs.map(log => log.status)), new Set(['no_verified_evidence', 'review_required']));
+
+  const audit = await BanVotingService.getUserAssessments(participant.id);
+  assert.equal(audit.length, 1);
+  assert.equal(audit[0].isUnderReview, true);
+  assert.equal(audit[0].timestamp.getTime(), (await result(task)).completedAt?.getTime());
+  assert.deepEqual(audit[0].sources, []);
+  assert.equal(audit[0].worthValues, undefined);
 });

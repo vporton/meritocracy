@@ -1,6 +1,7 @@
 import { PrismaClient } from '@prisma/client';
 import { UserEvaluationFlow } from './UserEvaluationFlow.js';
 import { TaskManager } from './TaskManager.js';
+import { summarizeResearchTask } from './research/evaluationJob.js';
 import { MultiNetworkGasTokenDistributionService, multiNetworkGasTokenDistributionService } from './MultiNetworkGasTokenDistributionService.js';
 import { DisconnectedAccountCleanupService } from './DisconnectedAccountCleanupService.js';
 import { GlobalDataService } from './GlobalDataService.js';
@@ -375,6 +376,8 @@ export class CronService {
           return {
             eligibleUsers: 0,
             successful: 0,
+            reviewRequired: 0,
+            pending: 0,
             failed: 0,
             errors: [] as string[],
             skippedByQuarterlySchedule: true,
@@ -402,6 +405,8 @@ export class CronService {
           return {
             eligibleUsers: 0,
             successful: 0,
+            reviewRequired: 0,
+            pending: 0,
             failed: 0,
             errors: [] as string[],
             salaryStatsUpdated
@@ -410,23 +415,39 @@ export class CronService {
 
         const results = {
           successful: 0,
+          reviewRequired: 0,
+          pending: 0,
           failed: 0,
           errors: [] as string[]
         };
 
+        const taskManager = new TaskManager(this.prisma);
         for (const user of eligibleUsers) {
           try {
-            const rootTaskId = await this.userEvaluationFlow.createEvaluationFlow(user.id);
-
-            console.log(`✅ Created evaluation flow for user ${user.id}, root task ID: ${rootTaskId}`);
-            results.successful++;
-
-            const taskManager = new TaskManager(this.prisma);
-            await taskManager.runAllPendingTasks();
-
+            const taskId = await this.userEvaluationFlow.createEvaluationFlow(user.id, { force });
+            const execution = await taskManager.runAllPendingTasks(taskId);
+            const evaluation = summarizeResearchTask(await this.prisma.task.findUnique({
+              where: { id: taskId }, select: { id: true, status: true, runnerData: true },
+            }));
+            switch (evaluation?.status) {
+              case 'APPLIED':
+                results.successful++;
+                break;
+              case 'REVIEW_REQUIRED':
+                results.reviewRequired++;
+                break;
+              case 'NOT_STARTED':
+              case 'INITIATED':
+                if (execution.failed) throw new Error('Evaluation worker did not finish');
+                results.pending++;
+                break;
+              default:
+                throw new Error('Evaluation did not produce a result');
+            }
           } catch (error) {
-            const errorMessage = `Failed to create evaluation flow for user ${user.id}: ${error instanceof Error ? error.message : 'Unknown error'}`;
-            console.error(`<span aria-hidden="true">❌</span> ${errorMessage}`);
+            const errorMessage = 'Evaluation for user ' + user.id + ' failed: ' +
+              (error instanceof Error ? error.message : String(error));
+            console.error(errorMessage);
             results.errors.push(errorMessage);
             results.failed++;
           }
@@ -448,9 +469,7 @@ export class CronService {
 
         return {
           eligibleUsers: eligibleUsers.length,
-          successful: results.successful,
-          failed: results.failed,
-          errors: results.errors,
+          ...results,
           salaryStatsUpdated
         };
 

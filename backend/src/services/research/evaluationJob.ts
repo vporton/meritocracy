@@ -37,7 +37,7 @@ export function userResearchTasks(userId: number): Prisma.TaskWhereInput {
   return { runnerClassName: RESEARCH_EVALUATION_RUNNER, isDeleted: false, runnerData: { startsWith: '{"userId":' + userId + ',' } };
 }
 
-export function summarizeResearchTask(task: Task | null) {
+export function summarizeResearchTask(task: Pick<Task, 'id' | 'runnerData' | 'status'> | null) {
   if (!task) return null;
   const data = jobData(task);
   return {
@@ -57,12 +57,14 @@ async function lockUser(tx: Prisma.TransactionClient, userId: number): Promise<U
   return tx.user.findFirst({ where: { id: userId, isDeleted: false }, select: userSelection });
 }
 
-export async function enqueueResearchEvaluation(prisma: PrismaClient, userId: number): Promise<number> {
+export async function enqueueResearchEvaluation(
+  prisma: PrismaClient, userId: number, { force = false } = {},
+): Promise<number> {
   return prisma.$transaction(async tx => {
     if (!await lockUser(tx, userId)) throw new Error('Participant unavailable');
     const latest = await tx.task.findFirst({ where: userResearchTasks(userId), orderBy: { id: 'desc' } });
     if (latest && (latest.status === TaskStatus.NOT_STARTED || latest.status === TaskStatus.INITIATED ||
-        latest.completedAt && Date.now() - latest.completedAt.getTime() < retryMs)) return latest.id;
+        !force && latest.completedAt && Date.now() - latest.completedAt.getTime() < retryMs)) return latest.id;
     const data: JobData = { userId, attempt: 0 };
     const task = await tx.task.create({
       data: { runnerClassName: RESEARCH_EVALUATION_RUNNER, runnerData: JSON.stringify(data), isNeverDeleted: true },

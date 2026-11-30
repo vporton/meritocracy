@@ -20,13 +20,13 @@ const doiId = '10.4040/example';
 const doi = 'https://doi.org/' + doiId;
 
 const entry = (title: string, id: number) => ({
-  title: { title: { value: title } }, visibility: 'PUBLIC', 'put-code': id,
+  title: { title: { value: title } }, visibility: 'public', 'put-code': id,
   'external-ids': { 'external-id': [{ 'external-id-type': 'doi', 'external-id-value': doiId, 'external-id-relationship': 'self' }] },
 });
 const owned = { id: 30, owner: { id: 42 }, name: 'research', private: false, fork: false, visibility: 'public', license: { spdx_id: 'MIT' } };
 const json = (value: unknown) => ({ status: 200, type: 'application/json', text: JSON.stringify(value) });
 
-export function providerFixture(options: { empty?: boolean; fail?: boolean } = {}) {
+export function providerFixture(options: { empty?: boolean; fail?: boolean; pmcUnavailable?: boolean } = {}) {
   const requests: { url: string; token?: string }[] = [];
   const http: EvidenceHttp = async (url, { token }) => {
     requests.push({ url, token });
@@ -34,14 +34,17 @@ export function providerFixture(options: { empty?: boolean; fail?: boolean } = {
     if (url === recordBase + '/works') return json({ group: options.empty ? [] : [
       { 'work-summary': [entry('Selected paper', 1)] },
       { 'work-summary': [entry('Unselected paper', 2)] },
-      { 'work-summary': [{ ...entry('Restricted visibility', 3), visibility: 'LIMITED' }] },
+      { 'work-summary': [{ ...entry('Restricted visibility', 3), visibility: 'limited' }] },
     ] });
     if (url === recordBase + '/work/1') return json({ ...entry('Selected paper', 1), url: { value: 'https://unrelated.example/other-paper' } });
     if (url === 'https://api.crossref.org/works/' + doiId) return json({ message: {
       DOI: doiId, author: [{ ORCID: 'https://orcid.org/' + orcid }],
       resource: { primary: { URL: registeredArticle } },
     } });
-    if (url.startsWith('https://www.ebi.ac.uk/europepmc/webservices/rest/search?')) return json({ resultList: { result: [] } });
+    if (url.startsWith('https://www.ebi.ac.uk/europepmc/webservices/rest/search?')) {
+      if (options.pmcUnavailable) throw new Error('Europe PMC timed out');
+      return json({ resultList: { result: [] } });
+    }
     if (url === doi) return { status: 302, type: '', text: '', location: registeredArticle };
     if (url === registeredArticle) return { status: 200, type: 'text/html', text: '<article>Article evidence <a href="https://unrelated.example">citation</a></article>' };
     if (url === 'https://api.github.com/user/42') return json({ id: 42, login: 'current-login' });

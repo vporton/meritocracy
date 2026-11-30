@@ -80,11 +80,11 @@ const Admin: React.FC = () => {
         setMessage(null);
         try {
             const response = await adminApi.triggerReWorthAssessment(password);
-            const { successful = 0, failed = 0, eligibleUsers = 0, reviewRequired = 0, pending = 0 } =
+            const { successful = 0, failed = 0, eligibleUsers = 0, withoutRecommendation = 0, pending = 0 } =
                 response.data.result ?? {};
             setMessage({
                 text: response.data.message + '. Eligible: ' + eligibleUsers + ', applied: ' + successful +
-                    ', in review: ' + reviewRequired + ', pending: ' + pending + ', failed: ' + failed + '.',
+                    ', without a recommendation: ' + withoutRecommendation + ', pending: ' + pending + ', failed: ' + failed + '.',
                 type: failed ? 'error' : 'success'
             });
             checkStatus();

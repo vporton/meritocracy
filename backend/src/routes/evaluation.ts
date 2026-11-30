@@ -20,7 +20,7 @@ router.get('/status', requireAuth, async (req, res) => {
   }
 });
 
-router.get('/review', requireAdmin, async (req, res) => {
+router.get(['/diagnostics', '/review'], requireAdmin, async (req, res) => {
   const before = req.query.before === undefined ? undefined : Number(req.query.before);
   if (before !== undefined && (!Number.isSafeInteger(before) || before <= 0)) {
     return res.status(400).json({ error: 'Invalid evaluation cursor' });
@@ -31,6 +31,8 @@ router.get('/review', requireAdmin, async (req, res) => {
         runnerClassName: RESEARCH_EVALUATION_RUNNER, status: 'COMPLETED', isDeleted: false,
         ...(before === undefined ? {} : { id: { lt: before } }),
         OR: [
+          { runnerData: { contains: '"disposition":"NO_RECOMMENDATION"' } },
+          { runnerData: { contains: '"openDiscarded":true' } },
           { runnerData: { contains: '"disposition":"REVIEW_REQUIRED"' } },
           { runnerData: { contains: '"openReview":true' } },
         ],
@@ -47,7 +49,7 @@ router.get('/review', requireAdmin, async (req, res) => {
       nextBefore: tasks.length === 25 ? tasks[24].id : null,
     });
   } catch {
-    return res.status(500).json({ error: 'Failed to load evaluations for review' });
+    return res.status(500).json({ error: 'Failed to load evaluation diagnostics' });
   }
 });
 

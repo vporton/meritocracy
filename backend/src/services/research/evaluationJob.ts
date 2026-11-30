@@ -10,21 +10,22 @@ import { AssessmentModel, hasBaseline, makeRun, selectAssessment, type Assessmen
 import { VerifiedWorks, type ResearchAccount } from './verifiedWorks.js';
 
 export const RESEARCH_EVALUATION_RUNNER = 'ResearchAssessmentRunner';
-const leaseMs = 5 * 60 * 1_000; // Snapshot plus three bounded pairs, with time for persistence.
+const leaseMs = 6 * 60 * 1_000; // Snapshot, up to three pairs, one restricted retry, and persistence.
 const retryMs = 3 * 60 * 1_000;
 const assessmentTimeoutMs = 65_000;
 const maxAttempts = 2;
 
 type UserSnapshot = Pick<User, 'id' | 'name' | 'orcidId' | 'githubHandle' | 'githubAccountId' |
   'bitbucketHandle' | 'gitlabHandle' | 'onboarded' | 'evaluationBlockReason'>;
-type Disposition = 'APPLIED' | 'REVIEW_REQUIRED';
+type Disposition = 'APPLIED' | 'NO_RECOMMENDATION';
 type JobData = {
   userId: number;
   attempt: number;
-  disposition?: Disposition;
+  disposition?: Disposition | 'REVIEW_REQUIRED';
   accountSnapshot?: string;
-  reviewReason?: string;
-  openReview?: boolean;
+  reason?: string;
+  reviewReason?: string; // Legacy completed tasks
+  openDiscarded?: boolean;
   samples?: { restricted: string; open: string }[];
   selection?: ReturnType<typeof selectAssessment>;
 };
@@ -40,10 +41,11 @@ export function userResearchTasks(userId: number): Prisma.TaskWhereInput {
 export function summarizeResearchTask(task: Pick<Task, 'id' | 'runnerData' | 'status'> | null) {
   if (!task) return null;
   const data = jobData(task);
+  const reason = data.reason ?? data.reviewReason;
   return {
     taskId: task.id,
-    status: data.disposition ?? task.status,
-    reviewReason: data.reviewReason ?? null,
+    status: data.disposition === 'REVIEW_REQUIRED' ? 'NO_RECOMMENDATION' : data.disposition ?? task.status,
+    reason: reason === 'REVIEW_REQUIRED' ? 'BASELINE_UNAVAILABLE' : reason ?? null,
   };
 }
 
@@ -110,6 +112,7 @@ export class ResearchEvaluationJob {
         id: task.id,
         runnerClassName: RESEARCH_EVALUATION_RUNNER,
         isDeleted: false,
+        runnerData: task.runnerData,
         OR: [{ status: TaskStatus.NOT_STARTED }, { status: TaskStatus.INITIATED, lockTime: { lte: now } }],
       },
       data: { status: TaskStatus.INITIATED, lockTime: lease, runnerData: JSON.stringify(data) },
@@ -122,10 +125,12 @@ export class ResearchEvaluationJob {
     const available = user && data.attempt <= maxAttempts;
     data.accountSnapshot = user ? accountSnapshot(user) : undefined;
     const history = available && data.accountSnapshot ? await this.history(data.userId, task.id, data.accountSnapshot) : [];
-    const current = available ? await this.assess(user, task.createdAt.toISOString(), history.length ? 1 : 3) : [];
-    const selection = selectAssessment(current, history);
-    data.samples = current.map(pair => ({ restricted: pair.restricted.id, open: pair.open.id }));
-    data.openReview = current.some(pair => pair.open.status === 'REVIEW_REQUIRED');
+    const { pairs, runs } = available
+      ? await this.assess(user, task.createdAt.toISOString(), history.length ? 1 : 3)
+      : { pairs: [], runs: [] };
+    const selection = selectAssessment(pairs, history);
+    data.samples = pairs.map(pair => ({ restricted: pair.restricted.id, open: pair.open.id }));
+    data.openDiscarded = pairs.some(pair => pair.open.status === 'DISCARDED');
 
     // The task lease and entitlement are committed together. An expired or
     // cancelled worker cannot publish a stale recommendation.
@@ -133,21 +138,20 @@ export class ResearchEvaluationJob {
       const latest = await lockUser(tx, data.userId);
       const changed = !user || !latest || !sameAccount(user, latest);
       const applied = Boolean(selection && !changed);
-      data.disposition = applied ? 'APPLIED' : 'REVIEW_REQUIRED';
+      data.disposition = applied ? 'APPLIED' : 'NO_RECOMMENDATION';
       data.selection = !changed ? selection : undefined;
-      data.reviewReason = applied ? undefined :
+      data.reason = applied ? undefined :
         changed ? 'ACCOUNT_SNAPSHOT_CHANGED' :
         !available ? 'RETRIES_EXHAUSTED' :
-        current.find(pair => !hasBaseline(pair))?.restricted.status ?? 'BASELINE_UNAVAILABLE';
+        pairs.find(pair => !hasBaseline(pair))?.restricted.status ?? 'BASELINE_UNAVAILABLE';
 
       const done = await tx.task.updateMany({
         where: { ...claim, lockTime: { equals: lease, gt: new Date() } },
         data: { status: TaskStatus.COMPLETED, completedAt: new Date(), lockTime: null, runnerData: JSON.stringify(data) },
       });
       if (!done.count) return null;
-      for (const pair of current) {
-        await this.persistRun(tx, task.id, pair.restricted);
-        await this.persistRun(tx, task.id, pair.open);
+      for (const run of runs) {
+        await this.persistRun(tx, task.id, run);
       }
       if (selection && !changed && latest) {
         await tx.user.update({
@@ -170,7 +174,7 @@ export class ResearchEvaluationJob {
     return outcome !== null;
   }
 
-  private async assess(user: UserSnapshot, asOf: string, count: number): Promise<AssessmentPair[]> {
+  private async assess(user: UserSnapshot, asOf: string, count: number): Promise<{ pairs: AssessmentPair[]; runs: Run[] }> {
     const { model, works } = this.deps;
     const gdp = model.config.fake ? null : await this.deps.getGdp();
     const account = { orcidId: user.orcidId, githubHandle: user.githubHandle, githubAccountId: user.githubAccountId };
@@ -180,25 +184,36 @@ export class ResearchEvaluationJob {
     };
     // Snapshot only server-authenticated connections. The ORCID/GitHub account
     // ID and provider credentials are never sent as tool outputs.
-    const manifest = model.config.fake ? [] :
-      await works.snapshot(account, AbortSignal.timeout(20_000)).catch(() => undefined);
+    const loadManifest = () => model.config.fake ? [] :
+      works.snapshot(account, AbortSignal.timeout(20_000)).catch(() => undefined);
+    let manifest = await loadManifest();
+    const assessBaseline = () => {
+      if (!manifest) return makeRun('restricted', 'FAILED', 'Verified provider snapshot could not be fetched.');
+      if (!manifest.length && !model.config.fake) return makeRun('restricted', 'NO_VERIFIED_EVIDENCE',
+        'No eligible public works, or a legacy GitHub connection requires verification.');
+      const signal = AbortSignal.timeout(assessmentTimeoutMs);
+      return model.restricted(works.scope(manifest, signal), { orcidId: user.orcidId, githubHandle: user.githubHandle },
+        gdp, asOf, signal);
+    };
     const pairs: AssessmentPair[] = [];
+    const runs: Run[] = [];
+    let retryAvailable = true;
     for (let i = 0; i < count; i++) {
-      const restrictedSignal = AbortSignal.timeout(assessmentTimeoutMs);
-      const baseline = !manifest ? makeRun('restricted', 'FAILED', 'Verified provider snapshot could not be fetched.') :
-        !manifest.length && !model.config.fake ? makeRun('restricted', 'NO_VERIFIED_EVIDENCE',
-          'No eligible public works, or a legacy GitHub connection requires verification.') :
-          model.restricted(works.scope(manifest, restrictedSignal), { orcidId: user.orcidId, githubHandle: user.githubHandle },
-            gdp, asOf, restrictedSignal);
-      const [restricted, open] = await Promise.all([
-        baseline,
-        model.open(openIdentity, gdp, asOf, AbortSignal.timeout(assessmentTimeoutMs)),
-      ]);
+      const openAssessment = model.open(openIdentity, gdp, asOf, AbortSignal.timeout(assessmentTimeoutMs));
+      let restricted = await assessBaseline();
+      if (restricted.status === 'FAILED' && retryAvailable) {
+        runs.push(restricted);
+        retryAvailable = false;
+        if (!manifest) manifest = await loadManifest();
+        restricted = await assessBaseline();
+      }
+      const open = await openAssessment;
       const pair = { restricted, open };
+      runs.push(restricted, open);
       pairs.push(pair);
       if (!hasBaseline(pair)) break;
     }
-    return pairs;
+    return { pairs, runs };
   }
 
   private async persistRun(tx: Prisma.TransactionClient, taskId: number, run: Run) {

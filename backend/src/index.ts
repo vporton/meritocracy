@@ -16,6 +16,7 @@ import './db-secrets.js';
 import userRoutes from './routes/users.js';
 import authRoutes from './routes/auth.js';
 import evaluationRoutes from './routes/evaluation.js';
+import { TaskManager } from './services/TaskManager.js';
 import globalRoutes from './routes/global.js';
 import logsRoutes from './routes/logs.js';
 import cronRoutes from './routes/cron.js';
@@ -258,7 +259,19 @@ async function initializeApp() {
 await initializeApp();
 console.log(`📊 Database: ${process.env.DATABASE_URL ? 'Connected' : 'Not configured'}`);
 
+const researchTasks = new TaskManager(prisma);
+async function recoverResearchEvaluations(): Promise<void> {
+  try {
+    await researchTasks.recoverResearchEvaluation();
+  } catch (error) {
+    console.error('Could not recover research evaluations:', error);
+  } finally {
+    setTimeout(() => void recoverResearchEvaluations(), 60_000).unref();
+  }
+}
+
 const server = app.listen(PORT, async () => {
+  void recoverResearchEvaluations();
   console.log(`🚀 Server running on http://localhost:${PORT}`);
 });
 

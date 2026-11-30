@@ -493,7 +493,7 @@ export abstract class BaseRunner implements TaskRunner {
 export class MedianRunner extends BaseRunner {
   protected async executeTask(task: TaskWithDependencies): Promise<void> {
     await TaskRunnerRegistry.completeTask(this.prisma, task.id, {
-      disposition: 'REVIEW_REQUIRED',
+      disposition: 'NO_RECOMMENDATION',
       reason: 'Legacy web-only scores cannot be applied without a restricted assessment.'
     });
   }

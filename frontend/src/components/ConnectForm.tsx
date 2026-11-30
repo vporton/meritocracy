@@ -424,7 +424,7 @@ const ConnectForm = () => {
   const [votingPleaUpdating, setVotingPleaUpdating] = useState(false);
   const [votingPleaError, setVotingPleaError] = useState<string | null>(null);
   const [onboardingLoading, setOnboardingLoading] = useState(false);
-  const [evaluation, setEvaluation] = useState<{ taskId: number; status: string; reviewReason: string | null } | null>(null);
+  const [evaluation, setEvaluation] = useState<{ taskId: number; status: string; reason: string | null } | null>(null);
   const evaluationUserId = user?.id;
   const needsEvaluation = isAuthenticated && !!evaluationUserId && !user?.onboarded;
   const evaluationStatus = evaluation?.status;
@@ -1724,10 +1724,10 @@ const ConnectForm = () => {
               ? 'All required accounts are connected.'
               : 'Add the required accounts and an Ethereum address to start evaluation.'}
           </p>
-          {evaluation?.status === 'REVIEW_REQUIRED' && (
+          {evaluation?.status === 'NO_RECOMMENDATION' && (
             <p role="status">
-              Evaluation #{evaluation.taskId} is pending review.
-              {evaluation.reviewReason === 'NO_VERIFIED_EVIDENCE' &&
+              Evaluation #{evaluation.taskId} finished without a verified recommendation.
+              {evaluation.reason === 'NO_VERIFIED_EVIDENCE' &&
                 ' Connect an ORCID profile with public works or verify a GitHub account with eligible repositories, then retry.'}
             </p>
           )}

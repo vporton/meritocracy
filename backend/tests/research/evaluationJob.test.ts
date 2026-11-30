@@ -77,11 +77,11 @@ test('Hostile open-web evidence cannot reject an applicant or trigger account sa
   const saved = await result(task);
   assert.equal(saved.status, 'COMPLETED');
   const data = JSON.parse(saved.runnerData!);
-  assert.equal(data.openReview, true);
+  assert.equal(data.openDiscarded, true);
   assert.equal(data.selection.selectedStream, 'restricted');
   assert.equal(saved.aiResults.length, 6);
   assert.equal(saved.aiResults.filter(row => row.resultKind === 'worth_restricted' && row.status === 'SUCCEEDED').length, 3);
-  const web = saved.aiResults.filter(row => row.resultKind === 'worth_open' && row.status === 'REVIEW_REQUIRED');
+  const web = saved.aiResults.filter(row => row.resultKind === 'worth_open' && row.status === 'DISCARDED');
   assert.equal(web.length, 3);
   assert.ok(web.every(row => row.sources.some(source => source.url === reportedSource)));
   assert.ok(data.samples.every(pair => saved.aiResults.some(row => row.customId === pair.restricted)));
@@ -105,14 +105,16 @@ test('Technical failure, empty evidence and suspected source manipulation preser
     { expected: 'FAILED', options: { invalid: 'restricted' as const } },
     { expected: 'FAILED', options: {}, provider: { fail: true } },
     { expected: 'NO_VERIFIED_EVIDENCE', options: {}, provider: { empty: true } },
-    { expected: 'REVIEW_REQUIRED', options: { suspect: 'restricted' as const } },
+    { expected: 'DISCARDED', options: { suspect: 'restricted' as const } },
+    { expected: 'NOT_ELIGIBLE', options: { ineligible: 'restricted' as const } },
   ];
   for (const scenario of cases) {
     const task = await enqueue(participant);
     await worker(scenario.options, scenario.provider).job.execute(task);
     const saved = await result(task);
-    assert.deepEqual(summarizeResearchTask(saved), { taskId: task.id, status: 'REVIEW_REQUIRED', reviewReason: scenario.expected });
-    assert.equal(saved.aiResults.find(row => row.resultKind === 'worth_restricted')?.status, scenario.expected);
+    assert.deepEqual(summarizeResearchTask(saved), { taskId: task.id, status: 'NO_RECOMMENDATION', reason: scenario.expected });
+    const restricted = saved.aiResults.filter(row => row.resultKind === 'worth_restricted');
+    assert.deepEqual(restricted.map(row => row.status), scenario.expected === 'FAILED' ? ['FAILED', 'FAILED'] : [scenario.expected]);
     assert.equal((await refresh(participant)).shareInGDP, 0.0002);
     assert.equal((await refresh(participant)).onboarded, true);
     await prisma.task.update({ where: { id: task.id }, data: { completedAt: new Date(0) } });
@@ -124,7 +126,7 @@ test('Technical failure, empty evidence and suspected source manipulation preser
   assert.equal(JSON.parse(saved.runnerData!).selection.selectedStream, 'restricted');
 });
 
-test('Review uses historical A and B samples independently for the same participant snapshot', async () => {
+test('Reevaluation uses historical A and B samples independently for the same participant snapshot', async () => {
   const participant = await user();
   const first = await enqueue(participant);
   await worker({ b: 0.00015 }).job.execute(first);
@@ -174,7 +176,7 @@ test('An explicitly cancelled job or a changed authenticated connection cannot a
     assert.equal(saved.aiResults.length, cancel ? 0 : 6);
     assert.equal((await refresh(participant)).shareInGDP, null);
     assert.equal((await refresh(participant)).onboarded, false);
-    if (!cancel) assert.equal(summarizeResearchTask(saved)?.reviewReason, 'ACCOUNT_SNAPSHOT_CHANGED');
+    if (!cancel) assert.equal(summarizeResearchTask(saved)?.reason, 'ACCOUNT_SNAPSHOT_CHANGED');
     // Release the shared fixture identities for the next scenario.
     await prisma.user.update({ where: { id: participant.id }, data: { githubHandle: null, githubAccountId: null, orcidId: null } });
   }
@@ -189,6 +191,37 @@ test('The normal scheduler supports fake mode and records two streams without ex
   assert.equal(saved.aiResults.length, 6);
   assert.ok(saved.aiResults.every(row => (row.result as { fake: boolean }).fake));
   assert.equal((await refresh(participant)).shareInGDP, 0.001);
+});
+
+test('The recovery worker automatically resumes an expired evaluation lease', async () => {
+  const participant = await user({ githubHandle: null, githubAccountId: null, orcidId: null });
+  const task = await enqueue(participant);
+  await prisma.task.update({
+    where: { id: task.id },
+    data: {
+      status: 'INITIATED',
+      lockTime: new Date(0),
+      runnerData: JSON.stringify({ userId: participant.id, attempt: 1 }),
+    },
+  });
+  const manager = new TaskManager(prisma);
+  assert.equal(await manager.recoverResearchEvaluation(), true);
+  assert.equal(summarizeResearchTask(await result(task))?.status, 'APPLIED');
+  assert.equal((await refresh(participant)).shareInGDP, 0.001);
+  assert.equal(await manager.recoverResearchEvaluation(), false);
+});
+
+test('A temporary restricted failure retries automatically and applies a verified recommendation', async () => {
+  const participant = await user({ onboarded: true, shareInGDP: 0.00002 });
+  const task = await enqueue(participant);
+  const { job } = worker({ transientRestrictedFailure: true, suspect: 'open' });
+  assert.equal(await job.execute(task), true);
+  const saved = await result(task);
+  assert.equal(summarizeResearchTask(saved)?.status, 'APPLIED');
+  assert.equal((await refresh(participant)).shareInGDP, 0.0001);
+  assert.equal(saved.aiResults.filter(row => row.resultKind === 'worth_restricted' && row.status === 'FAILED').length, 1);
+  assert.equal(saved.aiResults.filter(row => row.resultKind === 'worth_open').length, 3);
+  assert.equal(saved.aiResults.length, 7);
 });
 
 test('A fresh reevaluation updates the share and appears in signed-in Logs and the public audit', async () => {
@@ -218,19 +251,47 @@ test('A fresh reevaluation updates the share and appears in signed-in Logs and t
   assert.equal(applied?.timestamp.getTime(), (await result(task)).completedAt?.getTime());
 });
 
-test('A held reevaluation has a dated audit entry without publishing flagged findings or changing the share', async () => {
+test('An evaluation without a recommendation has a dated audit entry without publishing flagged findings or changing the share', async () => {
   const participant = await user({ onboarded: true, shareInGDP: 0.00002 });
   const task = await enqueue(participant);
   await worker({ suspect: 'open' }, { empty: true }).job.execute(task);
   assert.equal((await refresh(participant)).shareInGDP, 0.00002);
 
   const logs = await new DBLogsService(prisma).getUserLogs(participant.id, { type: 'openai' });
-  assert.deepEqual(new Set(logs.map(log => log.status)), new Set(['no_verified_evidence', 'review_required']));
+  assert.deepEqual(new Set(logs.map(log => log.status)), new Set(['no_verified_evidence', 'discarded']));
 
   const audit = await BanVotingService.getUserAssessments(participant.id);
   assert.equal(audit.length, 1);
-  assert.equal(audit[0].isUnderReview, true);
+  assert.equal(audit[0].isNoRecommendation, true);
   assert.equal(audit[0].timestamp.getTime(), (await result(task)).completedAt?.getTime());
   assert.deepEqual(audit[0].sources, []);
   assert.equal(audit[0].worthValues, undefined);
+});
+
+test('Completed historical evaluations show a final outcome instead of a pending approval', async () => {
+  const participant = await user();
+  const task = await enqueue(participant);
+  const oldTask = await prisma.task.update({
+    where: { id: task.id },
+    data: {
+      status: 'COMPLETED',
+      completedAt: new Date(),
+      runnerData: JSON.stringify({
+        userId: participant.id, attempt: 1, disposition: 'REVIEW_REQUIRED', reviewReason: 'NO_VERIFIED_EVIDENCE',
+      }),
+    },
+  });
+  await prisma.aiResult.create({
+    data: {
+      taskId: task.id, customId: randomUUID(), resultKind: 'worth_open', status: 'REVIEW_REQUIRED',
+      result: { disposition: 'REVIEW_REQUIRED' },
+    },
+  });
+  assert.deepEqual(summarizeResearchTask(oldTask), { taskId: task.id, status: 'NO_RECOMMENDATION', reason: 'NO_VERIFIED_EVIDENCE' });
+  const audit = await BanVotingService.getUserAssessments(participant.id);
+  assert.equal(audit[0].isNoRecommendation, true);
+  assert.equal(audit[0].isPending, undefined);
+  const [log] = await new DBLogsService(prisma).getUserLogs(participant.id, { type: 'openai' });
+  assert.equal(log.status, 'discarded');
+  assert.equal(log.details.result.disposition, 'DISCARDED');
 });

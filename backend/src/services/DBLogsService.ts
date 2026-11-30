@@ -208,6 +208,10 @@ export class DBLogsService {
     return outcomes.map(outcome => {
       // Research tasks serialize the participant ID as their first property.
       const match = outcome.task?.runnerData?.match(/^\{"userId":(\d+),/);
+      const legacyDiscarded = outcome.status === 'REVIEW_REQUIRED';
+      const result = legacyDiscarded && outcome.result && typeof outcome.result === 'object' && !Array.isArray(outcome.result)
+        ? { ...outcome.result, disposition: 'DISCARDED' }
+        : outcome.result;
       return {
         id: 'research-result-' + outcome.id,
         type: 'openai',
@@ -215,11 +219,11 @@ export class DBLogsService {
         timestamp: outcome.createdAt,
         userId: match ? Number(match[1]) : undefined,
         taskId: outcome.taskId ?? undefined,
-        status: outcome.status.toLowerCase(),
+        status: legacyDiscarded ? 'discarded' : outcome.status.toLowerCase(),
         error: outcome.errorMessage ?? undefined,
         details: {
           runId: outcome.customId,
-          result: outcome.result,
+          result,
           sources: outcome.sources.map(source => source.url),
         },
       };

@@ -612,8 +612,8 @@ export class ScientistOnboardingRunner extends BaseOpenAIRunner {
     // Legacy web-only results may still arrive after an upgrade.
     await this.storeCanonicalResult(customId, output);
     await TaskRunnerRegistry.completeTask(this.prisma, this.taskId, {
-      disposition: 'REVIEW_REQUIRED',
-      reason: 'Legacy open-web onboarding result requires review.'
+      disposition: 'NO_RECOMMENDATION',
+      reason: 'Legacy open-web onboarding result has no restricted baseline.'
     });
   }
 
@@ -830,7 +830,7 @@ export class PromptInjectionRunner extends RunnerWithRandomizedPrompt {
   protected async onOutput(customId: string, output: any): Promise<void> {
     await this.storeCanonicalResult(customId, output);
     await TaskRunnerRegistry.completeTask(this.prisma, this.taskId, {
-      disposition: output.hasPromptInjectionOrPlagiarism === true ? 'REVIEW_REQUIRED' : 'RECORDED',
+      disposition: output.hasPromptInjectionOrPlagiarism === true ? 'DISCARDED' : 'RECORDED',
       reason: 'A source flag alone cannot establish participant attribution.'
     });
   }

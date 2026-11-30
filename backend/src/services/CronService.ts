@@ -376,7 +376,7 @@ export class CronService {
           return {
             eligibleUsers: 0,
             successful: 0,
-            reviewRequired: 0,
+            withoutRecommendation: 0,
             pending: 0,
             failed: 0,
             errors: [] as string[],
@@ -405,7 +405,7 @@ export class CronService {
           return {
             eligibleUsers: 0,
             successful: 0,
-            reviewRequired: 0,
+            withoutRecommendation: 0,
             pending: 0,
             failed: 0,
             errors: [] as string[],
@@ -415,7 +415,7 @@ export class CronService {
 
         const results = {
           successful: 0,
-          reviewRequired: 0,
+          withoutRecommendation: 0,
           pending: 0,
           failed: 0,
           errors: [] as string[]
@@ -433,8 +433,8 @@ export class CronService {
               case 'APPLIED':
                 results.successful++;
                 break;
-              case 'REVIEW_REQUIRED':
-                results.reviewRequired++;
+              case 'NO_RECOMMENDATION':
+                results.withoutRecommendation++;
                 break;
               case 'NOT_STARTED':
               case 'INITIATED':

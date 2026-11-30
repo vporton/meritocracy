@@ -293,14 +293,14 @@ export class BanVotingService {
       if (task.runnerClassName === RESEARCH_EVALUATION_RUNNER) {
         const disposition = summarizeResearchTask(task)?.status;
         const timestamp = task.completedAt ?? task.createdAt;
-        if (disposition === 'REVIEW_REQUIRED' || disposition === 'CANCELLED') {
+        if (disposition === 'NO_RECOMMENDATION' || disposition === 'CANCELLED') {
           results.push({
-            text: disposition === 'REVIEW_REQUIRED'
-              ? 'This evaluation needs review before its recommendation can be applied.'
+            text: disposition === 'NO_RECOMMENDATION'
+              ? 'The evaluation finished without a verified recommendation.'
               : 'This evaluation was interrupted.',
             sources: [],
             timestamp,
-            isUnderReview: disposition === 'REVIEW_REQUIRED',
+            isNoRecommendation: disposition === 'NO_RECOMMENDATION',
             isError: disposition === 'CANCELLED',
           });
           continue;

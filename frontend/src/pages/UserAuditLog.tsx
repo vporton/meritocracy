@@ -32,7 +32,7 @@ interface Assessment {
     worthValues?: WorthValue[];
     isPending?: boolean;
     isError?: boolean;
-    isUnderReview?: boolean;
+    isNoRecommendation?: boolean;
     isApplied?: boolean;
     isSample?: boolean;
 }
@@ -241,8 +241,8 @@ export default function UserAuditLog() {
                         </div>
                     ) : (
                         assessments.map((assessment, index) => {
-                            const status = assessment.isPending || assessment.isUnderReview ? 'pending' : assessment.isError ? 'error' : 'completed';
-                            const badgeLabel = assessment.isUnderReview ? 'Review Required' :
+                            const status = assessment.isPending ? 'pending' : assessment.isError ? 'error' : 'completed';
+                            const badgeLabel = assessment.isNoRecommendation ? 'No Recommendation' :
                                 assessment.isPending ? 'Pending AI Analysis' :
                                 assessment.isError ? 'Research Error' :
                                 assessment.isApplied ? 'Applied Recommendation' :

@@ -124,7 +124,7 @@ test('An impersonating web source and an open CRACKPOT result leave the baseline
   const open = await model.open({ name: 'Same name as external publisher' }, gdp, date, signal);
   const restricted = await model.restricted(works.scope(await works.snapshot(account, signal), signal), account, gdp, date, signal);
   assert.equal(open.assessment?.worthAsFractionOfGDP, 0);
-  assert.equal(open.status, 'REVIEW_REQUIRED');
+  assert.equal(open.status, 'DISCARDED');
   assert.deepEqual(open.sources, [reportedSource]);
   assert.equal(selectAssessment([{ restricted, open }], [])?.selected.worthAsFractionOfGDP, 0.0001);
 });
@@ -171,7 +171,7 @@ test('Time limits, failed integrity checks, and tool budgets fail closed', async
   const { works } = providerFixture();
   const manifest = await works.snapshot(account, signal);
   const { model } = modelFixture({ suspect: 'restricted', fail: 'open' });
-  assert.equal((await model.restricted(works.scope(manifest, signal), account, gdp, date, signal)).status, 'REVIEW_REQUIRED');
+  assert.equal((await model.restricted(works.scope(manifest, signal), account, gdp, date, signal)).status, 'DISCARDED');
   assert.equal((await model.open({}, gdp, date, signal)).status, 'FAILED');
   const aborted = AbortSignal.abort();
   assert.match((await model.restricted(works.scope(manifest, aborted), account, gdp, date, aborted)).explanation ?? '', /timed out/);

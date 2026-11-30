@@ -99,6 +99,7 @@ type ModelOptions = {
   suspect?: 'open' | 'restricted';
   invalid?: 'open' | 'restricted';
   fail?: 'open' | 'restricted';
+  transientRestrictedFailure?: boolean;
   ineligible?: 'open' | 'restricted';
   fake?: boolean;
   beforeResponse?: () => Promise<void>;
@@ -107,6 +108,7 @@ type ModelOptions = {
 export function modelFixture(options: ModelOptions = {}) {
   const payloads: Parameters<Respond>[0][] = [];
   let id = 0;
+  let transientFailure = options.transientRestrictedFailure;
   const respond: Respond = async (payload, signal) => {
     payloads.push(structuredClone(payload));
     signal.throwIfAborted();
@@ -122,9 +124,13 @@ export function modelFixture(options: ModelOptions = {}) {
       return reply(web(url), message(options.invalid === 'open' ? score(-1) :
         options.ineligible === 'open' ? score(0, false) : score(options.b ?? 0.00015)));
     }
+    if (transientFailure) {
+      transientFailure = false;
+      throw new Error('Restricted model temporarily unavailable');
+    }
     if (options.fail === 'restricted') throw new Error('Restricted model timed out');
     if (!payload.tools?.length) {
-      return reply(message({ concern: options.suspect === 'restricted', why: 'Verified source needs human review.' }));
+      return reply(message({ concern: options.suspect === 'restricted', why: 'The verified source contains evidence of manipulation.' }));
     }
     const outputs = input.filter(item => item.type === 'function_call_output');
     const step = outputs.length;

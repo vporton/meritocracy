@@ -2,6 +2,7 @@ import { PrismaClient, Task, TaskDependency } from '@prisma/client';
 import { TaskStatus, TaskRunnerRegistry } from '../types/task.js';
 import { TaskExecutor } from './TaskExecutor.js';
 import { RESEARCH_EVALUATION_RUNNER, ResearchEvaluationJob } from './research/evaluationJob.js';
+import { startApiSelfKeepAlive } from './SelfPingKeepAlive.js';
 import { deleteTaskIfOrphaned } from '../utils/taskCleanup.js';
 
 export class TaskManager {
@@ -9,6 +10,31 @@ export class TaskManager {
 
   constructor(prisma: PrismaClient) {
     this.prisma = prisma;
+  }
+
+  /** Resume a queued or interrupted assessment without requiring another user request. */
+  async recoverResearchEvaluation(): Promise<boolean> {
+    const now = new Date();
+    const task = await this.prisma.task.findFirst({
+      where: {
+        runnerClassName: RESEARCH_EVALUATION_RUNNER,
+        isDeleted: false,
+        OR: [
+          { status: TaskStatus.NOT_STARTED, createdAt: { lte: new Date(now.getTime() - 60_000) } },
+          { status: TaskStatus.INITIATED, lockTime: { lte: now } },
+        ],
+      },
+      orderBy: { id: 'asc' },
+      select: { id: true },
+    });
+    if (!task) return false;
+
+    const stopKeepAlive = startApiSelfKeepAlive('research evaluation recovery');
+    try {
+      return (await this.runAllPendingTasks(task.id)).executed > 0;
+    } finally {
+      stopKeepAlive();
+    }
   }
 
   /**

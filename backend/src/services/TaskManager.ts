@@ -1,6 +1,7 @@
 import { PrismaClient, Task, TaskDependency } from '@prisma/client';
 import { TaskStatus, TaskRunnerRegistry } from '../types/task.js';
 import { TaskExecutor } from './TaskExecutor.js';
+import { RESEARCH_EVALUATION_RUNNER, ResearchEvaluationJob } from './research/evaluationJob.js';
 import { deleteTaskIfOrphaned } from '../utils/taskCleanup.js';
 
 export class TaskManager {
@@ -87,7 +88,7 @@ export class TaskManager {
    *     - If the status is INITIATED, check task output
    * @returns Promise<{ executed: number, failed: number, skipped: number }> - Summary of execution results
    */
-  async runAllPendingTasks(): Promise<{ executed: number; failed: number; skipped: number }> {
+  async runAllPendingTasks(taskId?: number): Promise<{ executed: number; failed: number; skipped: number }> {
     try {
       let executed = 0;
       let failed = 0;
@@ -105,6 +106,7 @@ export class TaskManager {
               in: [TaskStatus.NOT_STARTED, TaskStatus.INITIATED]
             },
             isDeleted: false,
+            ...(taskId === undefined ? {} : { id: taskId }),
             dependencies: {
               every: {
                 dependency: {
@@ -136,6 +138,22 @@ export class TaskManager {
         // Process all tasks in the current batch
         for (const task of runnableTasks) {
           console.log(`Processing task ${task.id} (status: ${task.status})...`);
+
+          if (task.runnerClassName === RESEARCH_EVALUATION_RUNNER) {
+            try {
+              if (await new ResearchEvaluationJob(this.prisma).execute(task)) {
+                executed++;
+                statusChanged = true;
+              } else {
+                skipped++;
+              }
+            } catch {
+              // The lease expires if a worker dies or cannot persist its outcome.
+              failed++;
+              console.error('Research evaluation worker could not finish task', task.id);
+            }
+            continue;
+          }
 
           let taskStatusChanged = false;
 

@@ -34,4 +34,5 @@ runCommand(npxBinary, [
   '--config',
   path.join(backendRoot, 'prisma', 'prisma.config.js'),
 ]);
+runCommand('node', ['--import', 'tsx', '--test', 'tests/research/evaluationJob.test.ts']);
 runCommand('node', ['--loader', 'ts-node/esm', '../node_modules/mocha/bin/mocha', '--extensions', 'ts', 'tests/*.ts']);

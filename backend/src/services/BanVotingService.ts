@@ -1,6 +1,7 @@
 import { prisma } from '../lib/prisma.js';
 import emailService from './EmailService.js';
 import { GlobalDataService } from './GlobalDataService.js';
+import { RESEARCH_EVALUATION_RUNNER } from './research/evaluationJob.js';
 import { getUserEmailAddresses, obfuscateEmailsInValue } from './userEmailUtils.js';
 
 interface AssessmentWorthValue {
@@ -268,13 +269,10 @@ export class BanVotingService {
     const worldGdp = await GlobalDataService.getWorldGdp();
     const userEmails = await getUserEmailAddresses(prisma, userId);
 
-    // 1. Find all WorthAssessmentRunner tasks for this user
     const tasks = await prisma.task.findMany({
       where: {
-        runnerClassName: 'WorthAssessmentRunner',
-        runnerData: {
-          contains: `"userId":${userId}`
-        }
+        runnerClassName: { in: ['WorthAssessmentRunner', RESEARCH_EVALUATION_RUNNER] },
+        runnerData: { startsWith: '{"userId":' + userId + ',' }
       },
       include: {
         aiResults: { include: { sources: { orderBy: { ordinal: 'asc' } } } },
@@ -320,16 +318,20 @@ export class BanVotingService {
         try {
           const response = aiResult.result as Record<string, unknown>;
           const sources = aiResult.sources.map(source => source.url);
-          const rationale = typeof response.why === 'string' ? response.why : '';
-          let worthValues: AssessmentWorthValue[] = this.extractWorthValues(response, worldGdp);
+          const assessment = response.assessment ?? response;
+          const rationale = typeof (assessment as Record<string, unknown>).why === 'string'
+            ? (assessment as { why: string }).why : '';
+          const stream = aiResult.resultKind === 'worth_restricted' ? 'Restricted assessment' :
+            aiResult.resultKind === 'worth_open' ? 'Open-web assessment' : 'Historical web-only assessment';
+          const worthValues = this.extractWorthValues(assessment, worldGdp);
           const openaiLog = task.openaiLogs.find(log => log.customId === aiResult.customId);
 
           results.push({
-            text: obfuscateEmailsInValue(rationale || 'No rationale available in stored response.', userEmails),
+            text: obfuscateEmailsInValue(stream + '\n\n' + (rationale || 'No rationale available in stored response.'), userEmails),
             sources: obfuscateEmailsInValue([...new Set(sources)], userEmails),
             timestamp: task.completedAt || aiResult.createdAt,
             worthValues,
-            modelVersion: openaiLog ? getModelVersion(openaiLog.requestData) : undefined,
+            modelVersion: typeof response.model === 'string' ? response.model : openaiLog ? getModelVersion(openaiLog.requestData) : undefined,
             isError: task.status === 'CANCELLED'
           });
         } catch (e) {

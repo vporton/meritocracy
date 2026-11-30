@@ -41,6 +41,7 @@ interface User {
   icpAddress?: string | null;
   orcidId?: string;
   githubHandle?: string;
+  githubAccountId?: string | null;
   bitbucketHandle?: string;
   gitlabHandle?: string;
   onboarded: boolean;

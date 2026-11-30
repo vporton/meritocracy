@@ -18,7 +18,7 @@ export function aiResultKindForRunner(runnerClassName: string): AiResultKind {
 }
 
 /** Extract durable citations without retaining the provider's response body. */
-export function extractAiSources(response: any): string[] {
+export function extractAiSources(response: any, includeTextUrls = true): string[] {
   const sources = new Set<string>();
   for (const item of response?.output ?? []) {
     for (const content of item?.content ?? []) {
@@ -28,7 +28,7 @@ export function extractAiSources(response: any): string[] {
       for (const source of content?.sources ?? []) {
         if (typeof source?.url === 'string') sources.add(source.url);
       }
-      if (typeof content?.text === 'string') {
+      if (includeTextUrls && typeof content?.text === 'string') {
         for (const url of content.text.match(/https?:\/\/[^\s)]+/g) ?? []) sources.add(url);
       }
     }

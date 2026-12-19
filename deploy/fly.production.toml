@@ -104,4 +104,3 @@ grace_period = '60s'
 # memory = '512mb'  # not enough
 memory = '1024mb'  # <=2GB to be eligible for suspend
 cpus = 1
-memory_mb = 512

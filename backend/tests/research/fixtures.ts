@@ -27,7 +27,9 @@ const entry = (title: string, id: number, workDoi = doiId) => ({
 const owned = { id: 30, owner: { id: 42 }, name: 'research', private: false, fork: false, visibility: 'public', license: { spdx_id: 'MIT' } };
 const json = (value: unknown) => ({ status: 200, type: 'application/json', text: JSON.stringify(value) });
 
-export function providerFixture(options: { empty?: boolean; fail?: boolean; pmcUnavailable?: boolean; firstPaperUnreadable?: boolean } = {}) {
+export function providerFixture(options: {
+  empty?: boolean; fail?: boolean; pmcUnavailable?: boolean; firstPaperUnreadable?: boolean; extraOrcidWorks?: number;
+} = {}) {
   const requests: { url: string; token?: string }[] = [];
   const firstPaper = entry('Selected paper', 1, options.firstPaperUnreadable ? unreadableDoi : doiId);
   const secondPaper = entry('Unselected paper', 2);
@@ -38,6 +40,8 @@ export function providerFixture(options: { empty?: boolean; fail?: boolean; pmcU
       { 'work-summary': [firstPaper] },
       { 'work-summary': [secondPaper] },
       { 'work-summary': [{ ...entry('Restricted visibility', 3), visibility: 'limited' }] },
+      ...Array.from({ length: options.extraOrcidWorks ?? 0 }, (_, index) =>
+        ({ 'work-summary': [entry('Additional work ' + index, index + 4)] })),
     ] });
     if (url === recordBase + '/work/1') return json({ ...firstPaper, url: { value: 'https://unrelated.example/other-paper' } });
     if (url === recordBase + '/work/2') return json(secondPaper);
@@ -147,6 +151,11 @@ export function modelFixture(options: ModelOptions = {}) {
     if (step === 1) return reply(...tool('read_verified_work', { work_id: paper.work_id, path: null, offset: 0 }, 1));
     if (step === 2) return reply(...tool('read_verified_work', { work_id: repo.work_id, path: null, offset: 0 }, 2));
     if (step === 3) return reply(...tool('read_verified_work', { work_id: repo.work_id, path: 'README.md', offset: 0 }, 3));
+    if (step === 4 && options.ineligible === 'restricted' && typeof payload.tool_choice === 'object') {
+      const otherPaper = listing.find(work => work.title === 'Unselected paper');
+      assert.ok(otherPaper);
+      return reply(...tool('read_verified_work', { work_id: otherPaper.work_id, path: null, offset: 0 }, 4));
+    }
     return reply(message(options.invalid === 'restricted' ? { ...score(0.001), worthAsFractionOfGDP: 3 } :
       options.ineligible === 'restricted' ? score(0, false) : score(options.a ?? 0.0001)));
   };

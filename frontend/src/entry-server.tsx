@@ -45,9 +45,6 @@ async function fetchApiData<T>(path: string): Promise<T | undefined> {
     cache.set(path, { expires: Date.now() + 30_000, data: payload.data })
     return payload.data
   } catch (error) {
-    if (import.meta.env.PROD) {
-      throw new Error(`Required prerender data request failed for ${path}`, { cause: error })
-    }
     console.warn(`Could not preload ${path}:`, error)
     return undefined
   }

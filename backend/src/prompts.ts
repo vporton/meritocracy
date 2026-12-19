@@ -3,10 +3,11 @@ import { JSONSchema } from "openai/lib/jsonschema";
 
 // For gpt-5-nano, with t=0.
 export const onboardingPrompt = `Is the person identified by the input a scientist or FOSS dev with substantive, attributable public science writing or software output?
+Either substantive scientific work or substantive FOSS development is enough to meet the work requirement on its own. Evaluate technical mathematical writing, preprints, and software on their substance. Peer review, academic affiliation, popularity, and citation counts are optional evidence of impact.
 Do not require that this work was published within any fixed recent time window: people may pause work while retaining their eligibility for payments.
 Answer no, if he/she is an obvious science crackpot in his/her field.
 However, answer yes even if he/she is a hobbyist, provided the substantive-work requirement is satisfied.
-Set failureCategory to CRACKPOT only when the rejection is specifically because the person appears to be an obvious science crackpot in his/her field.
+Set failureCategory to CRACKPOT only when specific, attributable scientific work clearly supports that conclusion. An unconventional topic, sparse metadata, lack of peer review, or unrelated personal views are insufficient.
 Set failureCategory to NOT_ACTIVE_OR_WRITER for other rejections such as no substantive attributable science or software output.
 Set failureCategory to NONE when the answer is yes.`;
 

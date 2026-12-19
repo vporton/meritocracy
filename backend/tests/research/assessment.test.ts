@@ -127,6 +127,54 @@ test('The restricted run reports unreadable evidence after checking the last lin
   assert.match(restricted.explanation ?? '', /linked works were checked/);
 });
 
+test('A long ORCID list cannot hide GitHub or end the assessment after a provisional rejection', async () => {
+  const { works } = providerFixture({ extraOrcidWorks: 16 });
+  const scope = works.scope(await works.snapshot(account, signal), signal);
+
+  let turn = 0;
+  let repoId: string;
+  const model = new AssessmentModel(async payload => {
+    const step = turn++;
+    const input = payload.input as ResponseInput;
+    const reply = (item: ResponseOutputItem) => ({ id: 'reply-' + step, status: 'completed' as const, output: [item] });
+    const call = (name: string, args: object) => reply({
+      type: 'function_call', call_id: 'call-' + step, name, arguments: JSON.stringify(args),
+    });
+    const message = (value: object) => reply({
+      type: 'message', id: 'msg-' + step, status: 'completed', role: 'assistant',
+      content: [{ type: 'output_text', text: JSON.stringify(value), annotations: [] }],
+    });
+    if (step === 0) return call('search_verified_works', { query: '', offset: 0 });
+    if (step === 1) {
+      const output = input.find(item => item.type === 'function_call_output');
+      assert.ok(typeof output?.output === 'string');
+      const { works: firstPage, next_offset } = JSON.parse(output.output) as {
+        works: { work_id: string; provider: string; title: string }[]; next_offset: number | null;
+      };
+      const paper = firstPage.find(work => work.title === 'Selected paper');
+      const repo = firstPage.find(work => work.provider === 'github');
+      assert.ok(next_offset && paper && repo);
+      repoId = repo.work_id;
+      return call('read_verified_work', { work_id: paper.work_id, path: null, offset: 0 });
+    }
+    if (step === 2) return message({ ...score(0, false), failureCategory: 'NOT_ACTIVE_OR_WRITER' });
+    if (step === 3 || step === 4) {
+      assert.deepEqual(payload.tool_choice, { type: 'function', name: 'read_verified_work' });
+      const hint = input.at(-1);
+      assert.ok(hint && 'content' in hint && typeof hint.content === 'string');
+      assert.equal(JSON.parse(hint.content).unread_works[0].work_id, repoId);
+      return call('read_verified_work', { work_id: repoId, path: step === 3 ? null : 'README.md', offset: 0 });
+    }
+    if (step === 5) return message(score(0.0001));
+    return message({ concern: false, why: 'The linked repository contains substantive evidence.' });
+  }, { model: 'mock', reasoning: null, webCalls: 1, fake: false });
+
+  const restricted = await model.restricted(scope, account, gdp, date, signal);
+  assert.equal(restricted.status, 'VALID');
+  assert.equal(restricted.assessment?.isActiveScientistOrFOSSDev, true);
+  assert.ok(restricted.sources.some(url => url.endsWith('/README.md')));
+});
+
 test('Snapshots cannot be extended with a URL, another run’s ID, symlinks or unlisted paths', async () => {
   const { works, requests } = providerFixture();
   const manifest = await works.snapshot(account, signal);

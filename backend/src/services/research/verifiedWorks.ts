@@ -115,7 +115,13 @@ export class VerifiedWorks {
       this.orcidWorks(account.orcidId, signal),
       this.githubWorks(account.githubHandle, account.githubAccountId, signal),
     ]);
-    return [...orcid, ...github];
+    // Give both providers space on the first results page without changing their order within each provider.
+    const works: Work[] = [];
+    for (let i = 0; i < Math.max(orcid.length, github.length); i++) {
+      if (i < orcid.length) works.push(orcid[i]);
+      if (i < github.length) works.push(github[i]);
+    }
+    return works;
   }
 
   private async orcidWorks(orcid: string | null, signal: AbortSignal): Promise<Work[]> {
@@ -305,6 +311,7 @@ export class VerifiedWorks {
     const unavailableWorks = new Set<string>();
     const crossrefRecords = new Map<string, unknown>();
     const sources = new Set<string>();
+    const providersRead = new Set<Work['provider']>();
     const excerpts: string[] = [];
     let providerFailure = false;
 
@@ -355,6 +362,7 @@ export class VerifiedWorks {
             ...(paths?.length ? { suggested_paths: paths } : {}),
           };
         }).sort((a, b) =>
+          Number(providersRead.has(a.provider)) - Number(providersRead.has(b.provider)) ||
           Number(Boolean(b.abstract_available)) - Number(Boolean(a.abstract_available)) ||
           Number(Boolean(b.registered_publisher || b.suggested_paths)) -
           Number(Boolean(a.registered_publisher || a.suggested_paths)));
@@ -424,6 +432,7 @@ export class VerifiedWorks {
           const text = document.text.slice(offset, offset + excerptSize);
           if (text.trim()) {
             sources.add(document.provenance);
+            providersRead.add(work.provider);
             excerpts.push(JSON.stringify({ title: work.title, path, offset, text }));
           }
           return {

@@ -217,3 +217,4 @@
 * 2027 SMU Cox FinTech Accelerator - submitted 29 Oct 2026
 * https://opening.science/apply/ - fast application 29 Nov 2026
 * https://apply.banyanpropulsionprize.com - submitted 17 Dec 2026
+* https://goodienation.org/ - submitted 19 Dec 2026

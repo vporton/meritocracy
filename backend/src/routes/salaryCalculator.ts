@@ -49,6 +49,7 @@ router.post('/', limitSubmission, async (req, res) => {
   }
   const order = await createSalaryOrder(validated.input);
   if (!order.task || !order.token) {
+    if (order.retryAfterSeconds !== undefined) res.set('Retry-After', String(order.retryAfterSeconds));
     res.status(429).send(salaryForm(requiresPayment(), order.error, req.body));
     return;
   }

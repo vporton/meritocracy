@@ -39,6 +39,7 @@ export type SalaryOrderData = SalaryIdentifiers & {
 
 const oneDay = 24 * 60 * 60_000;
 const requestCooldownMs = 10 * 60_000;
+const dailyPayerLimit = 3;
 const retention = 30 * oneDay;
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
 const jsonMatch = (key: string, value: string) => JSON.stringify({ [key]: value }).slice(1, -1);
@@ -63,17 +64,32 @@ export async function createSalaryOrder(input: SalaryIdentifiers) {
     try {
       return await prisma.$transaction(async tx => {
         const now = Date.now();
-        const daily = { ...orderScope, createdAt: { gte: new Date(now - oneDay) } };
+        const daily = { ...orderScope, createdAt: { gt: new Date(now - oneDay) } };
         if (await tx.task.count({ where: daily }) >= 100) return { error: 'Daily request limit reached. Try again tomorrow.' };
         const payerTasks = await tx.task.findMany({
           where: { ...daily, runnerData: { contains: jsonMatch('payerEmail', data.payerEmail) } },
+          orderBy: { createdAt: 'desc' },
         });
         const payerOrders = payerTasks.map(task => ({ task, data: readOrder(task) }))
           .filter(order => order.data.payerEmail === data.payerEmail);
-        const active = payerOrders.filter(order =>
+        const accepted = payerOrders.filter(order =>
           order.task.status !== salaryStatus.unconfirmed || order.data.confirmationEmail === 'sent');
-        if (active.length >= 3 || active.some(order => now - order.task.createdAt.getTime() < requestCooldownMs)) {
-          return { error: 'A salary request was submitted recently for this email. Try again later.' };
+        const latest = accepted[0];
+        const dailyLimitOrder = accepted[dailyPayerLimit - 1];
+        const cooldownMs = latest ? latest.task.createdAt.getTime() + requestCooldownMs - now : 0;
+        if (dailyLimitOrder) {
+          const dailyWaitMs = dailyLimitOrder.task.createdAt.getTime() + oneDay - now;
+          return {
+            error: `This email has reached the limit of ${dailyPayerLimit} salary requests in 24 hours.`,
+            retryAfterSeconds: Math.ceil(Math.max(cooldownMs, dailyWaitMs) / 1000),
+          };
+        }
+        if (cooldownMs > 0) {
+          const minutes = Math.ceil(cooldownMs / 60_000);
+          return {
+            error: `A salary request was submitted recently for this email. Try again in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.`,
+            retryAfterSeconds: Math.ceil(cooldownMs / 1000),
+          };
         }
         const task = await tx.task.create({
           data: { runnerClassName: SALARY_CALCULATOR_RUNNER, status: data.paymentRequired ? salaryStatus.awaitingPayment : salaryStatus.queued, runnerData: JSON.stringify(data), isNeverDeleted: true },

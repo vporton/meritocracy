@@ -76,6 +76,7 @@ function App({ location, helmetContext, initialData }: AppProps) {
                 <h2 id="footer-product">Product</h2>
                 <Link to="/">Home</Link>
                 <Link to="/connect">Connect Accounts</Link>
+                <a href="/salary-calculator">Salary Calculator</a>
                 <Link to="/treasury">Treasury</Link>
                 <Link to="/logs">Audit Logs</Link>
               </section>

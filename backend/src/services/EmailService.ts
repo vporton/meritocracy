@@ -29,6 +29,9 @@ class EmailService {
     const emailConfig = {
       host: process.env.SMTP_HOST || 'localhost',
       port: parseInt(process.env.SMTP_PORT || '25'),
+      connectionTimeout: 10_000,
+      greetingTimeout: 10_000,
+      socketTimeout: 20_000,
       secure: process.env.SMTP_SECURE === 'true',
       senderEmail: process.env.SMTP_SENDER_EMAIL || process.env.SMTP_USER || 'no-reply@localhost',
       auth: {
@@ -68,6 +71,18 @@ class EmailService {
     } else {
       console.warn('Email service not configured - SMTP credentials missing');
     }
+  }
+
+  async sendSalaryCalculatorEmail(recipient: string, subject: string, text: string): Promise<void> {
+    if (!this.transporter || !this.config) throw new Error('SMTP unavailable');
+    await this.transporter.sendMail({
+      from: { name: 'SciWard', address: this.config.senderEmail },
+      to: { name: '', address: recipient },
+      subject,
+      text,
+      disableFileAccess: true,
+      disableUrlAccess: true,
+    });
   }
 
   async sendEvaluationStatusChangeEmail(

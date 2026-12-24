@@ -1,3 +1,4 @@
+import { SALARY_CALCULATOR_RUNNER } from './salaryCalculator/orders.js';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { RESEARCH_EVALUATION_RUNNER, userResearchTasks } from './research/evaluationJob.js';
 
@@ -304,7 +305,7 @@ export class DBLogsService {
       };
 
       // Parse runner data to extract more details
-      if (task.runnerData) {
+      if (task.runnerData && task.runnerClassName !== SALARY_CALCULATOR_RUNNER) {
         try {
           const runnerData = JSON.parse(task.runnerData);
           details.runnerData = runnerData;

@@ -1,12 +1,10 @@
 import { createHash } from 'node:crypto';
 import type { Prisma, PrismaClient, Task, User } from '@prisma/client';
-import type { ReasoningEffort } from 'openai/resources';
 import { TaskStatus } from '../../types/task.js';
 import emailService from '../EmailService.js';
 import { GlobalDataService } from '../GlobalDataService.js';
-import { openai } from '../openai.js';
-import { isConfigValueTrue } from '../utils.js';
-import { AssessmentModel, hasBaseline, makeRun, selectAssessment, type AssessmentPair, type Run } from './assessment.js';
+import { createResearchModel } from './model.js';
+import { hasBaseline, makeRun, selectAssessment, type AssessmentPair, type Run } from './assessment.js';
 import { VerifiedWorks, type ResearchAccount } from './verifiedWorks.js';
 
 export const RESEARCH_EVALUATION_RUNNER = 'ResearchAssessmentRunner';
@@ -76,15 +74,7 @@ export async function enqueueResearchEvaluation(
 }
 
 function defaultDependencies() {
-  const model = new AssessmentModel((payload, signal) =>
-    openai.responses.create(payload, { signal, maxRetries: 0 }), {
-    model: process.env.OPENAI_MODEL || 'gpt-5',
-    reasoning: isConfigValueTrue(process.env.OPENAI_NO_REASONING) ? null : {
-      effort: (process.env.OPENAI_OVERRIDE_REASONING_EFFORT || 'medium') as ReasoningEffort,
-    },
-    webCalls: Math.min(12, Math.max(1, Number.parseInt(process.env.OPENAI_OVERRIDE_MAX_TOOL_CALLS ?? '', 10) || 8)),
-    fake: isConfigValueTrue(process.env.OPEN_AI_FAKE),
-  });
+  const model = createResearchModel();
   const works = new VerifiedWorks({
     orcidSandbox: process.env.ORCID_DOMAIN === 'sandbox.orcid.org',
     orcidToken: process.env.ORCID_RESEARCH_TOKEN,

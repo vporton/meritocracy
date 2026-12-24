@@ -240,11 +240,11 @@ export class AssessmentModel {
     return run;
   }
 
-  async open(identity: object, gdp: number | null, asOf: string, signal: AbortSignal): Promise<Run> {
+  async open(identity: object, gdp: number | null, asOf: string, signal: AbortSignal, additionalInstructions = ''): Promise<Run> {
     const run = makeRun('open', 'FAILED');
     if (this.config.fake) return this.fake(run);
     try {
-      const reply = await this.request(run, signal, this.rubric(gdp, asOf) + '\n\n' + openInstructions,
+      const reply = await this.request(run, signal, this.rubric(gdp, asOf) + '\n\n' + openInstructions + additionalInstructions,
         [{ role: 'user', content: JSON.stringify(identity) }], assessmentSchema, webSearch);
       run.assessment = assessment.parse(this.result(reply));
       run.sources = extractAiSources(reply, false).flatMap(value => {

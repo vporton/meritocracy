@@ -24,6 +24,9 @@ import multiNetworkGasRoutes from './routes/multi-network-gas.js';
 import cleanupRoutes from './routes/cleanup.js';
 import adminRoutes from './routes/admin.js';
 import banVotingRoutes from './routes/banVoting.js';
+import salaryCalculatorRoutes from './routes/salaryCalculator.js';
+import { calculatorPath } from './services/salaryCalculator/input.js';
+import { startSalaryCalculatorWorker } from './services/salaryCalculator/worker.js';
 
 // Register TaskRunners
 import { registerAllRunners } from './runners/OpenAIRunners.js';
@@ -124,7 +127,7 @@ app.use(cors({
   },
   credentials: true,
 }));
-app.use(morgan('combined'));
+app.use(morgan('combined', { skip: req => req.url.toLowerCase().startsWith(calculatorPath + '/requests/') }));
 // Configure body parsing with raw body capture for webhook signature verification
 app.use(express.json({
   limit: '256kb',
@@ -161,6 +164,7 @@ app.use('/api/multi-network-gas', multiNetworkGasRoutes);
 app.use('/api/cleanup', cleanupRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/ban-voting', banVotingRoutes);
+app.use(calculatorPath, salaryCalculatorRoutes);
 
 if (frontendStatic) {
   app.use((req, res, next) => {
@@ -272,6 +276,7 @@ async function recoverResearchEvaluations(): Promise<void> {
 
 const server = app.listen(PORT, async () => {
   void recoverResearchEvaluations();
+  startSalaryCalculatorWorker();
   console.log(`🚀 Server running on http://localhost:${PORT}`);
 });
 

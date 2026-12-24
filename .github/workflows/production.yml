@@ -64,6 +64,7 @@ jobs:
       - name: Deploy to production
         env:
           FLY_API_TOKEN: ${{ secrets.PRODUCTION_DEPLOY_TOKEN }}
+          VITE_GA4_MEASUREMENT_ID: ${{ vars.VITE_GA4_MEASUREMENT_ID || 'G-2NJEW3G6N5' }}
         run: |
           ./deploy/deploy-production.sh
           # Make sure machines are started and `npm start` is run:

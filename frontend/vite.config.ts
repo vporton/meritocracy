@@ -10,6 +10,46 @@ dotenv.config();
 const polyfillsPath = fileURLToPath(new URL('./src/polyfills.ts', import.meta.url));
 const indexPath = fileURLToPath(new URL('./index.html', import.meta.url));
 
+const googleAnalytics = (): Plugin => {
+  let measurementId = '';
+
+  return {
+    name: 'google-analytics',
+    configResolved(config) {
+      measurementId = config.env.VITE_GA4_MEASUREMENT_ID?.trim() ?? '';
+      if (measurementId && !/^G-[A-Z0-9]+$/.test(measurementId)) {
+        throw new Error('VITE_GA4_MEASUREMENT_ID must be a GA4 measurement ID (G-...).');
+      }
+    },
+    transformIndexHtml() {
+      if (!measurementId) return;
+
+      return [
+        {
+          tag: 'script',
+          attrs: {
+            async: true,
+            src: `https://www.googletagmanager.com/gtag/js?id=${measurementId}`,
+          },
+          injectTo: 'head',
+        },
+        {
+          tag: 'script',
+          children: `
+    if (!new URLSearchParams(window.location.search).has('token')) {
+      window.dataLayer = window.dataLayer || [];
+      window.gtag = function () { window.dataLayer.push(arguments); };
+      window.gtag('js', new Date());
+      window.gtag('config', '${measurementId}');
+    }
+  `,
+          injectTo: 'head',
+        },
+      ];
+    },
+  };
+};
+
 const staticRoutes = new Set([
   '/',
   '/treasury',
@@ -92,6 +132,7 @@ export default defineConfig({
   },
   plugins: [
     react(),
+    googleAnalytics(),
     reactPrerenderDev(),
     // environment("all", { prefix: "VITE_" }),
   ],

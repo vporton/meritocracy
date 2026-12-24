@@ -100,11 +100,14 @@ app.use(helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
-      scriptSrc: ["'self'", "'unsafe-inline'"],
+      scriptSrc: ["'self'", "'unsafe-inline'", 'https://www.googletagmanager.com'],
       styleSrc: ["'self'", "'unsafe-inline'"],
       imgSrc: ["'self'", "data:", "https:"],
       fontSrc: ["'self'", 'https://fonts.gstatic.com', 'https://fonts.reown.com'],
-      connectSrc: ["'self'", process.env.API_URL!, ...reownConnectSrc, ...evmRpcConnectSrc],
+      connectSrc: [
+        "'self'", process.env.API_URL!, ...reownConnectSrc, ...evmRpcConnectSrc,
+        'https://www.googletagmanager.com', 'https://*.google-analytics.com', 'https://*.google.com',
+      ],
       frameSrc: ["'self'", 'https://verify.walletconnect.com', 'https://verify.walletconnect.org', 'https://secure.walletconnect.com', 'https://secure.walletconnect.org'],
       objectSrc: ["'none'"],
       upgradeInsecureRequests: [],

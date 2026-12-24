@@ -100,7 +100,7 @@ export function salaryForm(paymentRequired: boolean, error?: string, body?: unkn
       answer: 'SciWard will email you if it cannot make a recommendation from the available evidence. Adding an ORCID iD or GitHub profile can help identify the right public work.' },
   ];
   return salaryDocument('Calculate a Person’s Recommended Salary', `
-    <p class="intro">Use SciWard’s salary calculator to estimate annual research and open-source funding in US dollars from publicly attributable work.</p>
+    <p class="intro">Use SciWard’s salary calculator to estimate fair annual research and open-source funding in US dollars from publicly attributable work.</p>
     <section class="panel" aria-label="Request an assessment">
       <p><strong>${paymentRequired ? '$15 USD per calculator assessment' : 'Calculator temporarily free'}</strong></p>
       <p>${registrationMessage}</p>

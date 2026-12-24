@@ -64,21 +64,25 @@ export async function createSalaryOrder(input: SalaryIdentifiers) {
     try {
       return await prisma.$transaction(async tx => {
         const now = Date.now();
-        const daily = { ...orderScope, createdAt: { gt: new Date(now - oneDay) } };
-        if (await tx.task.count({ where: daily }) >= 100) return { error: 'Daily request limit reached. Try again tomorrow.' };
+        // Stripe confirmation moves paid orders to queued. Free orders also enter the queue.
+        const dailyPaidOrders = {
+          ...orderScope,
+          createdAt: { gt: new Date(now - oneDay) },
+          status: { in: [salaryStatus.queued, salaryStatus.running, salaryStatus.complete,
+            salaryStatus.noRecommendation, salaryStatus.failed] },
+          runnerData: { contains: '"paymentRequired":true' },
+        };
+        if (await tx.task.count({ where: dailyPaidOrders }) >= 100) return { error: 'Daily request limit reached. Try again tomorrow.' };
         const payerTasks = await tx.task.findMany({
-          where: { ...daily, runnerData: { contains: jsonMatch('payerEmail', data.payerEmail) } },
+          where: { ...dailyPaidOrders, AND: { runnerData: { contains: jsonMatch('payerEmail', data.payerEmail) } } },
           orderBy: { createdAt: 'desc' },
         });
-        const payerOrders = payerTasks.map(task => ({ task, data: readOrder(task) }))
-          .filter(order => order.data.payerEmail === data.payerEmail);
-        const accepted = payerOrders.filter(order =>
-          order.task.status !== salaryStatus.unconfirmed || order.data.confirmationEmail === 'sent');
-        const latest = accepted[0];
-        const dailyLimitOrder = accepted[dailyPayerLimit - 1];
-        const cooldownMs = latest ? latest.task.createdAt.getTime() + requestCooldownMs - now : 0;
+        const payerOrders = payerTasks.filter(task => readOrder(task).payerEmail === data.payerEmail);
+        const latest = payerOrders[0];
+        const dailyLimitOrder = payerOrders[dailyPayerLimit - 1];
+        const cooldownMs = latest ? latest.createdAt.getTime() + requestCooldownMs - now : 0;
         if (dailyLimitOrder) {
-          const dailyWaitMs = dailyLimitOrder.task.createdAt.getTime() + oneDay - now;
+          const dailyWaitMs = dailyLimitOrder.createdAt.getTime() + oneDay - now;
           return {
             error: `This email has reached the limit of ${dailyPayerLimit} salary requests in 24 hours.`,
             retryAfterSeconds: Math.ceil(Math.max(cooldownMs, dailyWaitMs) / 1000),

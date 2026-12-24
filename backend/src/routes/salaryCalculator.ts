@@ -6,7 +6,7 @@ import {
 } from '../services/salaryCalculator/input.js';
 import {
   confirmSalaryOrder, createSalaryOrder, findAwaitingStripeOrder, findSalaryOrder, isConfirmationExpired, queuePaidOrder,
-  readOrder, salaryStatus, updateSalaryOrder,
+  readOrder, salaryStatus, updateSalaryOrder, type SalaryOrderData,
 } from '../services/salaryCalculator/orders.js';
 import { html, salaryDocument, salaryForm } from '../services/salaryCalculator/page.js';
 import {
@@ -80,6 +80,24 @@ function confirmationButton(url: string, label: string, allowWithoutMention = fa
   </form>`;
 }
 
+function publicationStatus(order: SalaryOrderData) {
+  const delivery = order.delivery;
+  if (delivery?.postId) {
+    return `<p><a href="https://x.com/i/web/status/${html(delivery.postId)}">View the public post on X</a></p>`;
+  }
+  // Older test requests left the X status blank.
+  if (delivery?.x === 'testMode' || (delivery && !delivery.x)) {
+    return '<p>This is a test estimate. Test estimates aren’t published on X.</p>';
+  }
+  if (delivery?.x === 'notConfigured') {
+    return '<p>The X post wasn’t published because SciWard’s X posting credentials are missing.</p>';
+  }
+  if (delivery?.x === 'rejected') {
+    return `<p>X rejected the post. ${contact} for help.</p>`;
+  }
+  return `<p>We could not confirm publication on X. ${contact} for help.</p>`;
+}
+
 router.get('/requests/:token', async (req, res) => {
   const task = await findSalaryOrder(req.params.token);
   if (!task) return missing(res);
@@ -108,11 +126,9 @@ router.get('/requests/:token', async (req, res) => {
     const amount = formatAnnualSalary(BigInt(order.result.annualUsd));
     const email = order.delivery?.email === 'sent'
       ? 'We sent the estimate to your email address.' : 'We could not confirm email delivery. Your result is available here.';
-    const post = order.delivery?.postId
-      ? `<p><a href="https://x.com/i/web/status/${html(order.delivery.postId)}">View the public post on X</a></p>`
-      : order.delivery?.x ? `<p>We could not confirm publication on X. ${contact} for help.</p>` : '';
-    res.send(salaryDocument('Recommended annual salary',
-      `<p class="amount">${html(amount)} USD</p><p>${email}</p>${post}
+    const testMode = order.result.simulated || (order.delivery && !order.delivery.x);
+    res.send(salaryDocument(testMode ? 'Test salary estimate' : 'Recommended annual salary',
+      `<p class="amount">${html(amount)} USD</p><p>${email}</p>${publicationStatus(order)}
       <p><a href="/connect">Register for free with SciWard</a></p>`));
     return;
   }
@@ -121,11 +137,11 @@ router.get('/requests/:token', async (req, res) => {
       ? 'SciWard could not make a recommendation from the attributable public work available for this request.'
       : 'SciWard could not complete this salary assessment.';
     res.send(salaryDocument('Salary recommendation unavailable',
-      `<p>${reason}</p><p>${contact} or <a href="/connect">register for free</a>.</p>`));
+      `<p>${reason}</p><p>SciWard publishes on X when a salary estimate is available.</p><p>${contact} or <a href="/connect">register for free</a>.</p>`));
     return;
   }
   res.send(salaryDocument('Salary assessment in progress',
-    `<p>We’ll email your result when the assessment is ready.</p><p><a href="${url}">Check status</a></p>`));
+    `<p>We’ll email your result when the assessment is ready. This page will show the X publication status.</p><p><a href="${url}">Check status</a></p>`));
 });
 
 router.post('/requests/:token', limitConfirmation, async (req, res) => {

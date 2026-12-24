@@ -3,11 +3,10 @@ import { prisma } from '../../lib/prisma.js';
 import emailService from '../EmailService.js';
 import { GlobalDataService } from '../GlobalDataService.js';
 import { startApiSelfKeepAlive } from '../SelfPingKeepAlive.js';
-import { isConfigValueTrue } from '../utils.js';
 import { createResearchModel } from '../research/model.js';
 import { formatAnnualSalary, registrationUrl } from './input.js';
 import { orderScope, purgeExpiredSalaryOrders, readOrder, salaryStatus, updateSalaryOrder, type SalaryOrderData } from './orders.js';
-import { publishSalaryPost } from './x.js';
+import { publishSalaryPost, SalaryPostError } from './x.js';
 
 const leaseMs = 150_000;
 const externalContactTimeoutMs = 90_000;
@@ -19,7 +18,7 @@ const publicAssessmentInstructions = '\nThis is a public, one-time SciWard estim
 
 async function assess(task: Task, order: SalaryOrderData): Promise<NonNullable<SalaryOrderData['result']>> {
   const model = createResearchModel();
-  if (model.config.fake) return { kind: 'complete', annualUsd: '100000' };
+  if (model.config.fake) return { kind: 'complete', annualUsd: '100000', simulated: true };
   const gdp = await GlobalDataService.getWorldGdp();
   if (!gdp || !Number.isFinite(gdp)) throw new Error('World GDP unavailable');
   const identity = {
@@ -40,7 +39,8 @@ async function assess(task: Task, order: SalaryOrderData): Promise<NonNullable<S
 
 async function sendResult(order: SalaryOrderData, result: NonNullable<SalaryOrderData['result']>) {
   const text = result.kind === 'complete'
-    ? 'SciWard’s recommended annual salary for the person you submitted is ' + formatAnnualSalary(BigInt(result.annualUsd)) + ' USD.'
+    ? (result.simulated ? 'SciWard’s example annual salary in test mode is ' :
+      'SciWard’s recommended annual salary for the person you submitted is ') + formatAnnualSalary(BigInt(result.annualUsd)) + ' USD.'
     : result.kind === 'noRecommendation'
       ? 'SciWard could not make a salary recommendation from the attributable public work available for this request.'
       : 'SciWard could not complete your salary assessment. If you paid for this request, please contact https://science-dao.org/contact/.';
@@ -80,9 +80,9 @@ async function executeOrder(task: Task) {
     result ??= { kind: 'failed' };
   }
   order.result = result;
-  const postAmount = result.kind === 'complete' && !isConfigValueTrue(process.env.OPEN_AI_FAKE)
-    ? BigInt(result.annualUsd) : null;
-  order.delivery = { email: 'uncertain', ...(postAmount !== null ? { x: 'uncertain' } : {}) };
+  const postAmount = result.kind === 'complete' && !result.simulated ? BigInt(result.annualUsd) : null;
+  order.delivery = { email: 'uncertain' };
+  if (result.kind === 'complete') order.delivery.x = result.simulated ? 'testMode' : 'uncertain';
   const deliveryLease = new Date(Date.now() + externalContactTimeoutMs);
   if (!await updateSalaryOrder(current, order, { lockTime: deliveryLease })) return;
   current = { ...current, lockTime: deliveryLease, runnerData: JSON.stringify(order) };
@@ -97,8 +97,13 @@ async function executeOrder(task: Task) {
     order.delivery.x = 'sent';
     order.delivery.postId = x.value;
   } else if (x.status === 'rejected') {
-    order.delivery.x = 'failed';
-    console.warn('Salary X post failed for task', task.id);
+    const error = x.reason;
+    if (error instanceof SalaryPostError) {
+      order.delivery.x = error.code;
+      console.warn('Salary X post failed for task', task.id, error.message, error.httpStatus ?? '');
+    } else {
+      console.warn('Salary X publication status is uncertain for task', task.id);
+    }
   }
   await finish(current, order);
 }

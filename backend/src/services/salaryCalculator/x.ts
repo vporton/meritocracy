@@ -61,12 +61,18 @@ export async function hasXOptIn(handle: string, postId: string): Promise<boolean
 const rfc3986 = (value: string) => encodeURIComponent(value).replace(/[!'()*]/g,
   char => '%' + char.charCodeAt(0).toString(16).toUpperCase());
 
+export class SalaryPostError extends Error {
+  constructor(readonly code: 'notConfigured' | 'rejected', readonly httpStatus?: number) {
+    super(code === 'notConfigured' ? 'X account write credentials unavailable' : 'X post rejected');
+  }
+}
+
 function xWriteAuthorization(): string {
   const userBearer = process.env.X_OAUTH2_USER_ACCESS_TOKEN;
   if (userBearer) return 'Bearer ' + userBearer;
   const { X_CONSUMER_KEY, X_CONSUMER_KEY_SECRET, X_ACCESS_TOKEN, X_ACCESS_TOKEN_SECRET } = process.env;
   if (!X_CONSUMER_KEY || !X_CONSUMER_KEY_SECRET || !X_ACCESS_TOKEN || !X_ACCESS_TOKEN_SECRET) {
-    throw new Error('X user write credentials unavailable');
+    throw new SalaryPostError('notConfigured');
   }
   const oauth = {
     oauth_consumer_key: X_CONSUMER_KEY,
@@ -114,7 +120,7 @@ export async function publishSalaryPost(
     signal: AbortSignal.timeout(12_000),
     redirect: 'error',
   });
-  if (!response.ok) throw new Error('X post failed with HTTP ' + response.status);
+  if (!response.ok) throw new SalaryPostError('rejected', response.status);
   const reply = z.object({ data: z.object({ id: z.string().regex(/^\d{1,20}$/) }) }).parse(await response.json());
   return reply.data.id;
 }

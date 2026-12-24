@@ -26,13 +26,14 @@ export type SalaryIdentifiers = {
 };
 
 type Delivery = 'sent' | 'failed' | 'uncertain';
+type XDelivery = Delivery | 'testMode' | 'notConfigured' | 'rejected';
 export type SalaryOrderData = SalaryIdentifiers & {
   tokenHash: string;
   paymentRequired: boolean;
   stripeSessionId?: string;
   attempts?: number;
-  result?: { kind: 'complete'; annualUsd: string } | { kind: 'noRecommendation' | 'failed' };
-  delivery?: { email: Delivery; x?: Delivery; postId?: string };
+  result?: { kind: 'complete'; annualUsd: string; simulated?: boolean } | { kind: 'noRecommendation' | 'failed' };
+  delivery?: { email: Delivery; x?: XDelivery; postId?: string };
 };
 
 const oneDay = 24 * 60 * 60_000;

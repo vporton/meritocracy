@@ -84,9 +84,10 @@ export function salaryDocument(heading: string, content: string, publicPage?: { 
 export function salaryForm(paymentRequired: boolean, error?: string, body?: unknown) {
   const data = typeof body === 'object' && body ? body as Record<string, unknown> : {};
   const value = (key: string) => html(typeof data[key] === 'string' ? data[key].slice(0, 254) : '');
+  const registrationMessage = 'Registering with SciWard for a future salary is free.';
   const priceAnswer = paymentRequired
-    ? 'A salary assessment costs $15 USD and is paid through Stripe Checkout. SciWard registration is free.'
-    : 'The salary calculator is temporarily free. When payments are enabled, a salary assessment will cost $15 USD through Stripe Checkout. SciWard registration is free.';
+    ? `The $15 USD fee applies only to assessments requested on this calculator page and is paid through Stripe Checkout. ${registrationMessage}`
+    : `The salary calculator is temporarily free. When payments are enabled, the $15 USD fee will apply only to assessments requested on this calculator page and will be paid through Stripe Checkout. ${registrationMessage}`;
   const faq = [
     { question: 'What does the salary calculator estimate?',
       answer: 'SciWard estimates a recommended annual amount in US dollars to support a person’s future scientific research or open-source work. It uses public contributions and estimates a share of world GDP. The figure is an AI-assisted recommendation and may differ from wages for comparable jobs.' },
@@ -101,7 +102,8 @@ export function salaryForm(paymentRequired: boolean, error?: string, body?: unkn
   return salaryDocument('Calculate a Person’s Recommended Salary', `
     <p class="intro">Use SciWard’s salary calculator to estimate annual research and open-source funding in US dollars from publicly attributable work.</p>
     <section class="panel" aria-label="Request an assessment">
-      <p><strong>${paymentRequired ? '$15 USD per assessment' : 'Temporarily free'}</strong></p>
+      <p><strong>${paymentRequired ? '$15 USD per calculator assessment' : 'Calculator temporarily free'}</strong></p>
+      <p>${registrationMessage}</p>
       ${error ? `<p class="error" role="alert">${html(error)}</p>` : ''}
       <form method="post" action="${calculatorPath}">
         <fieldset aria-describedby="person-hint">

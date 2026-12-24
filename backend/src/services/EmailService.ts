@@ -74,7 +74,9 @@ class EmailService {
   }
 
   async sendSalaryCalculatorEmail(recipient: string, subject: string, text: string): Promise<void> {
-    if (!this.transporter || !this.config) throw new Error('SMTP unavailable');
+    if (!this.transporter || !this.config) {
+      throw Object.assign(new Error('SMTP unavailable'), { code: 'SMTP_UNAVAILABLE' });
+    }
     await this.transporter.sendMail({
       from: { name: 'SciWard', address: this.config.senderEmail },
       to: { name: '', address: recipient },

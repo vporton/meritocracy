@@ -53,17 +53,24 @@ router.post('/', limitSubmission, async (req, res) => {
     res.status(429).send(salaryForm(requiresPayment(), order.error, req.body));
     return;
   }
+  const task = order.task;
+  const data = readOrder(task);
   try {
     await emailService.sendSalaryCalculatorEmail(validated.input.payerEmail, 'Confirm your SciWard salary request',
       'Open this link and confirm your request to calculate a recommended annual salary:\n\n' +
       frontendOrigin() + resultPath(order.token) + '\n\nThis link expires for confirmation in 24 hours.');
-  } catch {
-    // Keep this record in the submission limit even if the mail server declined it.
-    console.warn('Salary confirmation email failed for task', order.task.id);
-    res.status(503).send(salaryDocument('Confirmation email unavailable',
-      `<p>We could not send your confirmation link. Try again later or ${contact}.</p>`));
+  } catch (error) {
+    const smtpError = error as { code?: string; responseCode?: number } | undefined;
+    const code = typeof smtpError?.code === 'string' && /^[A-Z0-9_]{1,30}$/.test(smtpError.code)
+      ? smtpError.code : 'UNKNOWN';
+    const reply = Number.isInteger(smtpError?.responseCode) ? smtpError?.responseCode : undefined;
+    console.warn('Salary confirmation email failed', { taskId: task.id, code, smtpResponseCode: reply });
+    await updateSalaryOrder(task, { ...data, confirmationEmail: 'failed' }, {});
+    res.status(503).send(salaryForm(data.paymentRequired,
+      'We could not send your confirmation email. You can try submitting the form again.', req.body));
     return;
   }
+  await updateSalaryOrder(task, { ...data, confirmationEmail: 'sent' }, {});
 
   res.status(202).send(salaryDocument('Check your email',
     '<p>Open the confirmation link we sent to your email address to continue.</p>'));

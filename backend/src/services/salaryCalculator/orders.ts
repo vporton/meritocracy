@@ -30,6 +30,7 @@ type XDelivery = Delivery | 'testMode' | 'notConfigured' | 'rejected';
 export type SalaryOrderData = SalaryIdentifiers & {
   tokenHash: string;
   paymentRequired: boolean;
+  confirmationEmail?: 'sending' | 'sent' | 'failed';
   stripeSessionId?: string;
   attempts?: number;
   result?: { kind: 'complete'; annualUsd: string; simulated?: boolean } | { kind: 'noRecommendation' | 'failed' };
@@ -37,6 +38,8 @@ export type SalaryOrderData = SalaryIdentifiers & {
 };
 
 const oneDay = 24 * 60 * 60_000;
+const confirmationCooldownMs = 10 * 60_000;
+const confirmationSendTimeoutMs = 2 * 60_000;
 const retention = 30 * oneDay;
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
 const jsonMatch = (key: string, value: string) => JSON.stringify({ [key]: value }).slice(1, -1);
@@ -53,7 +56,9 @@ export async function findSalaryOrder(token: string) {
 
 export async function createSalaryOrder(input: SalaryIdentifiers) {
   const token = randomBytes(32).toString('base64url');
-  const data: SalaryOrderData = { tokenHash: digest(token), ...input, paymentRequired: requiresPayment() };
+  const data: SalaryOrderData = {
+    tokenHash: digest(token), ...input, paymentRequired: requiresPayment(), confirmationEmail: 'sending',
+  };
 
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
@@ -61,11 +66,25 @@ export async function createSalaryOrder(input: SalaryIdentifiers) {
         const now = Date.now();
         const daily = { ...orderScope, createdAt: { gte: new Date(now - oneDay) } };
         if (await tx.task.count({ where: daily }) >= 100) return { error: 'Daily request limit reached. Try again tomorrow.' };
-        const payerOrders = { ...daily, runnerData: { contains: jsonMatch('payerEmail', data.payerEmail) } };
-        if (await tx.task.count({ where: payerOrders }) >= 3 ||
-            await tx.task.findFirst({ where: { ...payerOrders, createdAt: { gte: new Date(now - 10 * 60_000) } },
-              select: { id: true } })) {
-          return { error: 'A request was submitted recently for this email. Check your inbox or try again later.' };
+        const payerTasks = await tx.task.findMany({
+          where: { ...daily, runnerData: { contains: jsonMatch('payerEmail', data.payerEmail) } },
+        });
+        const payerOrders = payerTasks.map(task => ({ task, data: readOrder(task) }))
+          .filter(order => order.data.payerEmail === data.payerEmail);
+        // Confirmed requests and recorded SMTP successes count against the email quota.
+        // Legacy unconfirmed requests have no delivery record and can be resubmitted.
+        const sent = payerOrders.filter(order =>
+          order.task.status !== salaryStatus.unconfirmed || order.data.confirmationEmail === 'sent');
+        const recent = payerOrders.filter(order => now - order.task.createdAt.getTime() < confirmationCooldownMs);
+        if (sent.length >= 3 || sent.some(order => now - order.task.createdAt.getTime() < confirmationCooldownMs)) {
+          return { error: 'A confirmation email was sent recently. Check your inbox or try again later.' };
+        }
+        if (recent.some(order => order.data.confirmationEmail === 'sending' &&
+            now - order.task.createdAt.getTime() < confirmationSendTimeoutMs)) {
+          return { error: 'A confirmation email is being sent. Wait a moment before trying again.' };
+        }
+        if (recent.length >= 5) {
+          return { error: 'Too many confirmation email attempts. Try again in 10 minutes.' };
         }
         const task = await tx.task.create({
           data: { runnerClassName: SALARY_CALCULATOR_RUNNER, status: salaryStatus.unconfirmed, runnerData: JSON.stringify(data), isNeverDeleted: true },

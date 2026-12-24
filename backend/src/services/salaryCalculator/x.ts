@@ -1,6 +1,8 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { z } from 'zod';
-import { calculatorPath, consentText, formatAnnualSalary, frontendOrigin, registrationUrl } from './input.js';
+import {
+  calculatorPath, consentStatement, consentText, formatAnnualSalary, frontendOrigin, publicCalculatorUrl, registrationUrl,
+} from './input.js';
 
 const xOrigin = 'https://api.x.com';
 const postsEndpoint = xOrigin + '/2/tweets';
@@ -9,17 +11,25 @@ const optInPost = z.object({
   text: z.string(),
   author_id: z.string(),
   created_at: z.string(),
+  entities: z.object({
+    urls: z.array(z.object({ url: z.string(), expanded_url: z.string().nullish() })).optional(),
+  }).optional(),
 });
 const includedUsers = z.object({ users: z.array(z.object({ id: z.string(), username: z.string() })) });
 const postLookup = z.object({ data: optInPost, includes: includedUsers });
 const recentSearch = z.object({ data: z.array(optInPost).optional(), includes: includedUsers.optional() });
-const optInFields = { expansions: 'author_id', 'tweet.fields': 'author_id,created_at', 'user.fields': 'username' };
+const optInFields = { expansions: 'author_id', 'tweet.fields': 'author_id,created_at,entities', 'user.fields': 'username' };
 
 function matchesOptIn(
   post: z.infer<typeof optInPost>, users: z.infer<typeof includedUsers>['users'], handle: string,
 ): boolean {
   const age = Date.now() - Date.parse(post.created_at);
-  return age >= 0 && age < 7 * 24 * 60 * 60_000 && post.text.trim() === consentText &&
+  const text = post.text.trim().replace(/\s+/g, ' ');
+  // Keep recent opt-ins made before the URL was added. For new posts, X can replace the URL with a t.co link.
+  const matchesText = text === consentStatement || text === consentText ||
+    post.entities?.urls?.some(link => link.expanded_url === publicCalculatorUrl &&
+      text === consentStatement + ' ' + link.url);
+  return age >= 0 && age < 7 * 24 * 60 * 60_000 && Boolean(matchesText) &&
     users.some(user => user.id === post.author_id && user.username.toLowerCase() === handle);
 }
 
@@ -62,12 +72,12 @@ const rfc3986 = (value: string) => encodeURIComponent(value).replace(/[!'()*]/g,
   char => '%' + char.charCodeAt(0).toString(16).toUpperCase());
 
 export class SalaryPostError extends Error {
-  constructor(readonly code: 'notConfigured' | 'rejected', readonly httpStatus?: number) {
-    super(code === 'notConfigured' ? 'X account write credentials unavailable' : 'X post rejected');
+  constructor(readonly code: 'notConfigured' | 'wrongAccount' | 'rejected', readonly httpStatus?: number) {
+    super(code);
   }
 }
 
-function xWriteAuthorization(): string {
+function xUserAuthorization(method: 'GET' | 'POST', endpoint: string): string {
   const userBearer = process.env.X_OAUTH2_USER_ACCESS_TOKEN;
   if (userBearer) return 'Bearer ' + userBearer;
   const { X_CONSUMER_KEY, X_CONSUMER_KEY_SECRET, X_ACCESS_TOKEN, X_ACCESS_TOKEN_SECRET } = process.env;
@@ -84,7 +94,7 @@ function xWriteAuthorization(): string {
   };
   const parameters = Object.entries(oauth).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
   const normalized = parameters.map(([key, value]) => key + '=' + rfc3986(value)).join('&');
-  const base = ['POST', postsEndpoint, normalized].map(rfc3986).join('&');
+  const base = [method, endpoint, normalized].map(rfc3986).join('&');
   const key = [X_CONSUMER_KEY_SECRET, X_ACCESS_TOKEN_SECRET].map(rfc3986).join('&');
   const signature = createHmac('sha1', key).update(base).digest('base64');
   return 'OAuth ' + [...parameters, ['oauth_signature', signature]]
@@ -107,15 +117,29 @@ export function salaryPostText(identifiers: PublicIdentifiers, annualUsd: bigint
   ].join('\n');
 }
 
+export function salaryShareUrl(identifiers: PublicIdentifiers, annualUsd: bigint): string {
+  const text = salaryPostText({ ...identifiers, xHandle: null }, annualUsd);
+  return 'https://twitter.com/intent/tweet?' + new URLSearchParams({ text });
+}
+
 export async function publishSalaryPost(
   request: PublicIdentifiers & { xConsentPostId: string | null }, annualUsd: bigint,
 ): Promise<string> {
-  const authorization = xWriteAuthorization();
+  const accountEndpoint = xOrigin + '/2/users/me';
+  const accountResponse = await fetch(accountEndpoint, {
+    headers: { Authorization: xUserAuthorization('GET', accountEndpoint) },
+    signal: AbortSignal.timeout(8_000),
+    redirect: 'error',
+  });
+  if (!accountResponse.ok) throw new SalaryPostError('rejected', accountResponse.status);
+  const account = z.object({ data: z.object({ username: z.string() }) }).parse(await accountResponse.json());
+  if (account.data.username.toLowerCase() !== 'salariesscience') throw new SalaryPostError('wrongAccount');
+
   const canMention = request.xHandle && request.xConsentPostId &&
-    await hasXOptIn(request.xHandle, request.xConsentPostId);
+    await hasXOptIn(request.xHandle, request.xConsentPostId).catch(() => false);
   const response = await fetch(postsEndpoint, {
     method: 'POST',
-    headers: { Authorization: authorization, 'Content-Type': 'application/json' },
+    headers: { Authorization: xUserAuthorization('POST', postsEndpoint), 'Content-Type': 'application/json' },
     body: JSON.stringify({ text: salaryPostText({ ...request, xHandle: canMention ? request.xHandle : null }, annualUsd) }),
     signal: AbortSignal.timeout(12_000),
     redirect: 'error',

@@ -5,8 +5,8 @@ import { GlobalDataService } from '../GlobalDataService.js';
 import { startApiSelfKeepAlive } from '../SelfPingKeepAlive.js';
 import { createResearchModel } from '../research/model.js';
 import { formatAnnualSalary, registrationUrl } from './input.js';
-import { orderScope, purgeExpiredSalaryOrders, readOrder, salaryStatus, updateSalaryOrder, type SalaryOrderData } from './orders.js';
-import { publishSalaryPost, SalaryPostError } from './x.js';
+import { orderScope, purgeExpiredSalaryOrders, readOrder, reserveSalaryMention, salaryStatus, updateSalaryOrder, type SalaryOrderData } from './orders.js';
+import { findXOptIn, publishSalaryPost, salaryShareUrl, SalaryPostError } from './x.js';
 
 const leaseMs = 150_000;
 const externalContactTimeoutMs = 90_000;
@@ -44,8 +44,10 @@ async function sendResult(order: SalaryOrderData, result: NonNullable<SalaryOrde
     : result.kind === 'noRecommendation'
       ? 'SciWard could not make a salary recommendation from the attributable public work available for this request.'
       : 'SciWard could not complete your salary assessment. If you paid for this request, please contact https://science-dao.org/contact/.';
+  const share = result.kind === 'complete' && !result.simulated
+    ? '\n\nShare from your X account: ' + salaryShareUrl(order, BigInt(result.annualUsd)) : '';
   await emailService.sendSalaryCalculatorEmail(order.payerEmail, 'Your SciWard salary calculator result',
-    text + '\n\nPlease register for free with SciWard at ' + registrationUrl() + '.');
+    text + share + '\n\nPlease register for free with SciWard at ' + registrationUrl() + '.');
 }
 
 async function executeOrder(task: Task) {
@@ -81,6 +83,15 @@ async function executeOrder(task: Task) {
   }
   order.result = result;
   const postAmount = result.kind === 'complete' && !result.simulated ? BigInt(result.annualUsd) : null;
+  if (postAmount !== null && order.xHandle && !order.xConsentPostId) {
+    const postId = await findXOptIn(order.xHandle).catch(() => undefined);
+    const stored = readOrder(current);
+    // One public opt-in authorizes one mention.
+    if (postId && await reserveSalaryMention(current, stored, postId)) {
+      order.xConsentPostId = postId;
+      current = { ...current, runnerData: JSON.stringify({ ...stored, xConsentPostId: postId }) };
+    }
+  }
   order.delivery = { email: 'uncertain' };
   if (result.kind === 'complete') order.delivery.x = result.simulated ? 'testMode' : 'uncertain';
   const deliveryLease = new Date(Date.now() + externalContactTimeoutMs);

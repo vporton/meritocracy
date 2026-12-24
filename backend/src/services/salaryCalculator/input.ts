@@ -2,7 +2,9 @@ import { z } from 'zod';
 
 export const calculatorPath = '/salary-calculator';
 export const priceCents = 1500;
-export const consentText = 'I opt in to a public SciWard salary estimate and one automated mention from SciWard.';
+export const consentStatement = 'I opt in to a public SciWard salary estimate and one automated mention from SciWard.';
+export const publicCalculatorUrl = 'https://merit.science-dao.org' + calculatorPath;
+export const consentText = consentStatement + ' ' + publicCalculatorUrl;
 
 export const frontendOrigin = () => new URL(process.env.FRONTEND_URL || 'http://localhost:5173').origin;
 export const registrationUrl = () => frontendOrigin() + '/connect';

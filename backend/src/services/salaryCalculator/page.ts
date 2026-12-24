@@ -91,10 +91,10 @@ export function salaryForm(paymentRequired: boolean, error?: string, body?: unkn
     { question: 'What does the salary calculator estimate?',
       answer: 'SciWard estimates a recommended annual amount in US dollars to support a person’s future scientific research or open-source work. It uses public contributions and estimates a share of world GDP. The figure is an AI-assisted recommendation and may differ from wages for comparable jobs.' },
     { question: 'What information do I need to submit?',
-      answer: 'Provide at least one of the person’s email address, GitHub username, or ORCID iD. You can also add their name. Enter your email to confirm the request and receive the result. A public X opt-in post is required if you want an automated mention.' },
+      answer: 'Provide at least one of the person’s email address, GitHub username, or ORCID iD. You can also add their name. Enter your email to receive the result. A public X opt-in post is required if you want an automated mention.' },
     { question: 'How much does a salary assessment cost?', answer: priceAnswer },
     { question: 'Where will the salary recommendation appear?',
-      answer: 'SciWard emails the result to the requester and publishes available estimates on X, with the supplied GitHub and ORCID profiles and a mention if the X account has opted in. The email addresses stay off the public post.' },
+      answer: 'SciWard emails the result to the requester and publishes available estimates on X from @SalariesScience, with the supplied GitHub and ORCID profiles and a mention if the X account has opted in. The email addresses stay off the public post.' },
     { question: 'What happens if there is too little public evidence?',
       answer: 'SciWard will email you if it cannot make a recommendation from the available evidence. Adding an ORCID iD or GitHub profile can help identify the right public work.' },
   ];
@@ -116,7 +116,7 @@ export function salaryForm(paymentRequired: boolean, error?: string, body?: unkn
           </div>
           <details id="x-consent">
             <summary>How to opt in to an X mention</summary>
-            <p>Ask the person to publish this exact text from their public X account before you confirm the request. SciWard looks for the post under the handle you enter.</p>
+            <p>Ask the person to publish this exact text from their public X account before you submit the request. @SalariesScience includes an automated mention when SciWard can verify the opt-in.</p>
             <p><q>${html(consentText)}</q></p>
             <p>They can withdraw the mention by deleting their opt-in post before publication. For later removal, <a href="https://science-dao.org/contact/">contact SciWard</a>.</p>
           </details>
@@ -124,7 +124,7 @@ export function salaryForm(paymentRequired: boolean, error?: string, body?: unkn
         <fieldset>
           <legend>Requester</legend>
           <label>Your email <input type="email" name="payerEmail" maxlength="254" value="${value('payerEmail')}" autocomplete="email" required></label>
-          <p class="hint">We’ll send a confirmation link and the result to this address.</p>
+          <p class="hint">We’ll send the result to this address.</p>
         </fieldset>
         <p class="hint">If the person is identified by email alone, SciWard’s AI-assisted research looks for public work associated with that address.</p>
         <button type="submit">Request salary estimate</button>

@@ -26,7 +26,7 @@ export type SalaryIdentifiers = {
 };
 
 type Delivery = 'sent' | 'failed' | 'uncertain';
-type XDelivery = Delivery | 'testMode' | 'notConfigured' | 'rejected';
+type XDelivery = Delivery | 'testMode' | 'notConfigured' | 'wrongAccount' | 'rejected';
 export type SalaryOrderData = SalaryIdentifiers & {
   tokenHash: string;
   paymentRequired: boolean;
@@ -38,8 +38,7 @@ export type SalaryOrderData = SalaryIdentifiers & {
 };
 
 const oneDay = 24 * 60 * 60_000;
-const confirmationCooldownMs = 10 * 60_000;
-const confirmationSendTimeoutMs = 2 * 60_000;
+const requestCooldownMs = 10 * 60_000;
 const retention = 30 * oneDay;
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
 const jsonMatch = (key: string, value: string) => JSON.stringify({ [key]: value }).slice(1, -1);
@@ -57,7 +56,7 @@ export async function findSalaryOrder(token: string) {
 export async function createSalaryOrder(input: SalaryIdentifiers) {
   const token = randomBytes(32).toString('base64url');
   const data: SalaryOrderData = {
-    tokenHash: digest(token), ...input, paymentRequired: requiresPayment(), confirmationEmail: 'sending',
+    tokenHash: digest(token), ...input, paymentRequired: requiresPayment(),
   };
 
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -71,23 +70,13 @@ export async function createSalaryOrder(input: SalaryIdentifiers) {
         });
         const payerOrders = payerTasks.map(task => ({ task, data: readOrder(task) }))
           .filter(order => order.data.payerEmail === data.payerEmail);
-        // Confirmed requests and recorded SMTP successes count against the email quota.
-        // Legacy unconfirmed requests have no delivery record and can be resubmitted.
-        const sent = payerOrders.filter(order =>
+        const active = payerOrders.filter(order =>
           order.task.status !== salaryStatus.unconfirmed || order.data.confirmationEmail === 'sent');
-        const recent = payerOrders.filter(order => now - order.task.createdAt.getTime() < confirmationCooldownMs);
-        if (sent.length >= 3 || sent.some(order => now - order.task.createdAt.getTime() < confirmationCooldownMs)) {
-          return { error: 'A confirmation email was sent recently. Check your inbox or try again later.' };
-        }
-        if (recent.some(order => order.data.confirmationEmail === 'sending' &&
-            now - order.task.createdAt.getTime() < confirmationSendTimeoutMs)) {
-          return { error: 'A confirmation email is being sent. Wait a moment before trying again.' };
-        }
-        if (recent.length >= 5) {
-          return { error: 'Too many confirmation email attempts. Try again in 10 minutes.' };
+        if (active.length >= 3 || active.some(order => now - order.task.createdAt.getTime() < requestCooldownMs)) {
+          return { error: 'A salary request was submitted recently for this email. Try again later.' };
         }
         const task = await tx.task.create({
-          data: { runnerClassName: SALARY_CALCULATOR_RUNNER, status: salaryStatus.unconfirmed, runnerData: JSON.stringify(data), isNeverDeleted: true },
+          data: { runnerClassName: SALARY_CALCULATOR_RUNNER, status: data.paymentRequired ? salaryStatus.awaitingPayment : salaryStatus.queued, runnerData: JSON.stringify(data), isNeverDeleted: true },
         });
         return { token, task };
       }, { isolationLevel: 'Serializable' });
@@ -98,26 +87,23 @@ export async function createSalaryOrder(input: SalaryIdentifiers) {
   throw new Error('Could not create salary request');
 }
 
-export async function confirmSalaryOrder(task: Task, data: SalaryOrderData) {
+export async function reserveSalaryMention(task: Task, data: SalaryOrderData, postId: string) {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       return await prisma.$transaction(async tx => {
-        if (data.xConsentPostId && await tx.task.findFirst({
+        if (await tx.task.findFirst({
           where: { ...orderScope, id: { not: task.id }, status: { not: salaryStatus.unconfirmed },
-            runnerData: { contains: jsonMatch('xConsentPostId', data.xConsentPostId) } },
+            runnerData: { contains: jsonMatch('xConsentPostId', postId) } },
           select: { id: true },
         })) return false;
 
-        await updateSalaryOrder(task, data, {
-          status: data.paymentRequired ? salaryStatus.awaitingPayment : salaryStatus.queued,
-        }, tx);
-        return true;
+        return updateSalaryOrder(task, { ...data, xConsentPostId: postId }, {}, tx);
       }, { isolationLevel: 'Serializable' });
     } catch (error) {
       if ((error as { code?: string }).code !== 'P2034' || attempt === 2) throw error;
     }
   }
-  throw new Error('Could not confirm salary request');
+  throw new Error('Could not reserve the X opt-in post');
 }
 
 export async function updateSalaryOrder(

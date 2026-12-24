@@ -4,6 +4,8 @@ import {
   calculatorPath, consentStatement, consentText, formatAnnualSalary, frontendOrigin, publicCalculatorUrl, registrationUrl,
 } from './input.js';
 
+import { getManagedSalaryXToken } from './xConnection.js';
+
 const xOrigin = 'https://api.x.com';
 const postsEndpoint = xOrigin + '/2/tweets';
 const optInPost = z.object({
@@ -34,7 +36,7 @@ function matchesOptIn(
 }
 
 async function readX(path: string, query: URLSearchParams) {
-  const bearer = process.env.X_BEARER_TOKEN || process.env.X_OAUTH2_USER_ACCESS_TOKEN;
+  const bearer = process.env.X_BEARER_TOKEN || process.env.X_OAUTH2_USER_ACCESS_TOKEN || await getManagedSalaryXToken();
   if (!bearer) {
     console.warn('X opt-in check unavailable: configure X_BEARER_TOKEN or X_OAUTH2_USER_ACCESS_TOKEN');
     throw new Error('X read credential unavailable');
@@ -77,8 +79,8 @@ export class SalaryPostError extends Error {
   }
 }
 
-function xUserAuthorization(method: 'GET' | 'POST', endpoint: string): string {
-  const userBearer = process.env.X_OAUTH2_USER_ACCESS_TOKEN;
+function xUserAuthorization(method: 'GET' | 'POST', endpoint: string, managedBearer?: string): string {
+  const userBearer = managedBearer || process.env.X_OAUTH2_USER_ACCESS_TOKEN;
   if (userBearer) return 'Bearer ' + userBearer;
   const { X_CONSUMER_KEY, X_CONSUMER_KEY_SECRET, X_ACCESS_TOKEN, X_ACCESS_TOKEN_SECRET } = process.env;
   if (!X_CONSUMER_KEY || !X_CONSUMER_KEY_SECRET || !X_ACCESS_TOKEN || !X_ACCESS_TOKEN_SECRET) {
@@ -125,9 +127,10 @@ export function salaryShareUrl(identifiers: PublicIdentifiers, annualUsd: bigint
 export async function publishSalaryPost(
   request: PublicIdentifiers & { xConsentPostId: string | null }, annualUsd: bigint,
 ): Promise<string> {
+  const managedBearer = await getManagedSalaryXToken();
   const accountEndpoint = xOrigin + '/2/users/me';
   const accountResponse = await fetch(accountEndpoint, {
-    headers: { Authorization: xUserAuthorization('GET', accountEndpoint) },
+    headers: { Authorization: xUserAuthorization('GET', accountEndpoint, managedBearer) },
     signal: AbortSignal.timeout(8_000),
     redirect: 'error',
   });
@@ -139,7 +142,7 @@ export async function publishSalaryPost(
     await hasXOptIn(request.xHandle, request.xConsentPostId).catch(() => false);
   const response = await fetch(postsEndpoint, {
     method: 'POST',
-    headers: { Authorization: xUserAuthorization('POST', postsEndpoint), 'Content-Type': 'application/json' },
+    headers: { Authorization: xUserAuthorization('POST', postsEndpoint, managedBearer), 'Content-Type': 'application/json' },
     body: JSON.stringify({ text: salaryPostText({ ...request, xHandle: canMention ? request.xHandle : null }, annualUsd) }),
     signal: AbortSignal.timeout(12_000),
     redirect: 'error',

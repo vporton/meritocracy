@@ -244,3 +244,7 @@
         font-size: 1.8rem;
     }
 }
+
+.salary-x-callback {
+    overflow-wrap: anywhere;
+}

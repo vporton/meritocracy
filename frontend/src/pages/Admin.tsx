@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Helmet } from 'react-helmet-async';
-import { adminApi } from '../services/api';
+import { adminApi, type SalaryXStatus } from '../services/api';
 import './Admin.css';
 
 type WeeklyCronStatus = {
@@ -12,6 +12,7 @@ type WeeklyCronStatus = {
 type AdminStatus = {
     gasDistributionEnabled: boolean;
     cronStatus: WeeklyCronStatus;
+    salaryX: SalaryXStatus;
 };
 
 const Admin: React.FC = () => {
@@ -22,6 +23,37 @@ const Admin: React.FC = () => {
     const [message, setMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
     const [triggering, setTriggering] = useState(false);
     const [reassessing, setReassessing] = useState(false);
+
+    const [connectingX, setConnectingX] = useState(false);
+    const [xError, setXError] = useState('');
+
+    useEffect(() => {
+        const url = new URL(window.location.href);
+        const outcome = url.searchParams.get('xSetup');
+        if (!outcome) return;
+        const messages = new Map([
+            ['connected', '@SalariesScience connected. Sign in to view the connection.'],
+            ['wrongAccount', 'Sign in to X as @SalariesScience and try again.'],
+            ['denied', 'X authorization was cancelled.'],
+            ['invalid', 'The X connection request expired. Start a new connection from Admin.'],
+            ['failed', 'X authorization failed. Check the callback URL and app permissions, then try again.'],
+        ]);
+        setMessage({ text: messages.get(outcome) ?? 'Could not connect the X account.', type: outcome === 'connected' ? 'success' : 'error' });
+        url.searchParams.delete('xSetup');
+        window.history.replaceState(window.history.state, '', url);
+    }, []);
+
+    const connectX = async () => {
+        setConnectingX(true);
+        setXError('');
+        try {
+            const { data } = await adminApi.startSalaryXConnection(password);
+            window.location.assign(data.authorizeUrl);
+        } catch {
+            setXError('Could not start X authorization. Check the app configuration and try again.');
+            setConnectingX(false);
+        }
+    };
 
     const checkStatus = async () => {
         setLoading(true);
@@ -198,6 +230,21 @@ const Admin: React.FC = () => {
 
                     {message && <div className={`message ${message.type}`}>{message.text}</div>}
                 </div>
+
+                {status?.salaryX && (
+                    <section className="admin-card">
+                        <h2>Salary posts on X</h2>
+                        <p>{status.salaryX.connected ? '@SalariesScience is connected.' : 'Connect @SalariesScience to publish salary estimates.'}</p>
+                        {!status.salaryX.configured && <p>Set <code>X_OAUTH2_CLIENT_ID</code> on the server to enable authorization.</p>}
+                        <p>Register this callback URL in the X Developer Console.</p>
+                        <p className="salary-x-callback"><code>{status.salaryX.redirectUri}</code></p>
+                        <button type="button" className="trigger-button" onClick={connectX}
+                            disabled={connectingX || !status.salaryX.configured}>
+                            {connectingX ? 'Opening X…' : status.salaryX.connected ? 'Reconnect @SalariesScience' : 'Connect @SalariesScience'}
+                        </button>
+                        {xError && <p className="message error" role="alert">{xError}</p>}
+                    </section>
+                )}
 
                 {triggering && (
                     <div className="admin-card processing-card">

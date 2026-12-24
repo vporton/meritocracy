@@ -25,6 +25,7 @@ import cleanupRoutes from './routes/cleanup.js';
 import adminRoutes from './routes/admin.js';
 import banVotingRoutes from './routes/banVoting.js';
 import salaryCalculatorRoutes from './routes/salaryCalculator.js';
+import { salaryXCallbackPath } from './services/salaryCalculator/xConnection.js';
 import { calculatorPath } from './services/salaryCalculator/input.js';
 import { startSalaryCalculatorWorker } from './services/salaryCalculator/worker.js';
 
@@ -127,7 +128,8 @@ app.use(cors({
   },
   credentials: true,
 }));
-app.use(morgan('combined', { skip: req => req.url.toLowerCase().startsWith(calculatorPath + '/requests/') }));
+app.use(morgan('combined', { skip: req => req.url.toLowerCase().startsWith(calculatorPath + '/requests/') ||
+  req.path.toLowerCase().replace(/\/$/, '') === salaryXCallbackPath }));
 // Configure body parsing with raw body capture for webhook signature verification
 app.use(express.json({
   limit: '256kb',

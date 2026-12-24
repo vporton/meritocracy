@@ -3,8 +3,39 @@ import { GlobalDataService } from '../services/GlobalDataService.js';
 import { CronExecutionLockedError } from '../services/CronService.js';
 import { cronService } from '../services/cronServiceInstance.js';
 import { requireAdmin } from '../middleware/privilegedAuth.js';
+import { frontendOrigin } from '../services/salaryCalculator/input.js';
+import {
+    finishSalaryXConnection, salaryXCallbackPath, salaryXConnectionStatus, salaryXStateLifetimeMs, startSalaryXConnection,
+} from '../services/salaryCalculator/xConnection.js';
 
 const router = express.Router();
+
+const salaryXCookie = 'salary_x_browser';
+const salaryXCookieOptions = {
+    httpOnly: true, sameSite: 'lax' as const, secure: process.env.NODE_ENV === 'production', path: salaryXCallbackPath,
+};
+
+router.post('/salary-x/start', requireAdmin, async (_req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const flow = await startSalaryXConnection();
+    if (!flow) {
+        res.status(503).json({ error: 'Set X_OAUTH2_CLIENT_ID to connect @SalariesScience.' });
+        return;
+    }
+    res.cookie(salaryXCookie, flow.browser, { ...salaryXCookieOptions, maxAge: salaryXStateLifetimeMs });
+    res.json({ authorizeUrl: flow.authorizeUrl });
+});
+
+router.get('/salary-x/callback', async (req, res) => {
+    res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+    const browser = req.get('cookie')?.match(/(?:^|;\s*)salary_x_browser=([\w-]{43})(?:;|$)/)?.[1];
+    const { state, code } = req.query;
+    const result = browser && typeof state === 'string' && /^[\w-]{43}$/.test(state)
+        ? await finishSalaryXConnection(state, browser, typeof code === 'string' ? code : undefined)
+        : 'invalid';
+    if (result !== 'invalid') res.clearCookie(salaryXCookie, salaryXCookieOptions);
+    res.redirect(303, frontendOrigin() + '/admin?xSetup=' + result);
+});
 
 /**
  * GET /api/admin/status
@@ -17,7 +48,8 @@ router.get('/status', requireAdmin, async (req, res) => {
 
         res.json({
             gasDistributionEnabled: isEnabled,
-            cronStatus: cronStatus.weeklyGasDistribution
+            cronStatus: cronStatus.weeklyGasDistribution,
+            salaryX: await salaryXConnectionStatus()
         });
     } catch (error) {
         res.status(500).json({ error: 'Failed to get status' });

@@ -292,10 +292,18 @@ export const logsApi = {
     api.get('/api/logs/types'),
 }
 
+export type SalaryXStatus = {
+  configured: boolean;
+  connected: boolean;
+  redirectUri: string;
+};
+
 // Admin API
 export const adminApi = {
-  getStatus: (password: string): Promise<AxiosResponse<{ gasDistributionEnabled: boolean; cronStatus: any }>> =>
+  getStatus: (password: string): Promise<AxiosResponse<{ gasDistributionEnabled: boolean; cronStatus: any; salaryX: SalaryXStatus }>> =>
     api.get('/api/admin/status', { headers: { 'x-admin-password': password } }),
+  startSalaryXConnection: (password: string): Promise<AxiosResponse<{ authorizeUrl: string }>> =>
+    api.post('/api/admin/salary-x/start', {}, { headers: { 'x-admin-password': password }, withCredentials: true }),
   toggleDistribution: (password: string, enabled: boolean): Promise<AxiosResponse<{ message: string; enabled: boolean }>> =>
     api.post('/api/admin/toggle-distribution', { enabled }, { headers: { 'x-admin-password': password } }),
   triggerDistribution: (password: string): Promise<AxiosResponse<{ message: string; result: any }>> =>

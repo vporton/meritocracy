@@ -50,7 +50,7 @@
     "@types/node": "^25.3.0",
     "concurrently": "^10.0.3",
     "eslint": "^9.39.5",
-    "prisma": "^8.0.1",
+    "prisma": "^7.9.0",
     "serve": "^14.2.8",
     "typescript": "^5.9.3",
     "zod": "4.6.6"

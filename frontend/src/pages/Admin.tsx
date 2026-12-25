@@ -1,22 +1,59 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Helmet } from 'react-helmet-async';
-import { adminApi } from '../services/api';
+import { adminApi, type SalaryXStatus } from '../services/api';
 import './Admin.css';
 
+type WeeklyCronStatus = {
+    running: boolean;
+    schedule: string;
+    nextRun?: string | null;
+};
+
+type AdminStatus = {
+    gasDistributionEnabled: boolean;
+    cronStatus: WeeklyCronStatus;
+    salaryX: SalaryXStatus;
+};
+
 const Admin: React.FC = () => {
-    const [password, setPassword] = useState(localStorage.getItem('adminPassword') || '');
+    const [password, setPassword] = useState('');
     const [isAuthenticated, setIsAuthenticated] = useState(false);
-    const [status, setStatus] = useState<{ gasDistributionEnabled: boolean; cronStatus: any } | null>(null);
+    const [status, setStatus] = useState<AdminStatus | null>(null);
     const [loading, setLoading] = useState(false);
     const [message, setMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
     const [triggering, setTriggering] = useState(false);
     const [reassessing, setReassessing] = useState(false);
 
+    const [connectingX, setConnectingX] = useState(false);
+    const [xError, setXError] = useState('');
+
     useEffect(() => {
-        if (password) {
-            checkStatus();
-        }
+        const url = new URL(window.location.href);
+        const outcome = url.searchParams.get('xSetup');
+        if (!outcome) return;
+        const messages = new Map([
+            ['connected', '@SalariesScience connected. Sign in to view the connection.'],
+            ['wrongAccount', 'Sign in to X as @SalariesScience and try again.'],
+            ['denied', 'X authorization was cancelled.'],
+            ['invalid', 'The X connection request expired. Start a new connection from Admin.'],
+            ['failed', 'X authorization failed. Check the callback URL and app permissions, then try again.'],
+        ]);
+        setMessage({ text: messages.get(outcome) ?? 'Could not connect the X account.', type: outcome === 'connected' ? 'success' : 'error' });
+        url.searchParams.delete('xSetup');
+        window.history.replaceState(window.history.state, '', url);
     }, []);
+
+    const connectX = async () => {
+        setConnectingX(true);
+        setXError('');
+        try {
+            const { data } = await adminApi.startSalaryXConnection(password);
+            window.location.assign(data.authorizeUrl);
+        } catch {
+            setXError('Could not start X authorization. Check the app configuration and try again.');
+            setConnectingX(false);
+        }
+    };
 
     const checkStatus = async () => {
         setLoading(true);
@@ -24,7 +61,6 @@ const Admin: React.FC = () => {
             const response = await adminApi.getStatus(password);
             setStatus(response.data);
             setIsAuthenticated(true);
-            localStorage.setItem('adminPassword', password);
         } catch (error) {
             setIsAuthenticated(false);
             setMessage({ text: 'Invalid password or connection error', type: 'error' });
@@ -76,12 +112,12 @@ const Admin: React.FC = () => {
         setMessage(null);
         try {
             const response = await adminApi.triggerReWorthAssessment(password);
-            const successful = response.data?.result?.successful ?? 0;
-            const failed = response.data?.result?.failed ?? 0;
-            const eligibleUsers = response.data?.result?.eligibleUsers ?? 0;
+            const { successful = 0, failed = 0, eligibleUsers = 0, withoutRecommendation = 0, pending = 0 } =
+                response.data.result ?? {};
             setMessage({
-                text: `${response.data.message}. Eligible: ${eligibleUsers}, successful: ${successful}, failed: ${failed}.`,
-                type: 'success'
+                text: response.data.message + '. Eligible: ' + eligibleUsers + ', applied: ' + successful +
+                    ', without a recommendation: ' + withoutRecommendation + ', pending: ' + pending + ', failed: ' + failed + '.',
+                type: failed ? 'error' : 'success'
             });
             checkStatus();
         } catch (error: any) {
@@ -95,7 +131,6 @@ const Admin: React.FC = () => {
     };
 
     const logout = () => {
-        localStorage.removeItem('adminPassword');
         setIsAuthenticated(false);
         setPassword('');
         setStatus(null);
@@ -105,7 +140,7 @@ const Admin: React.FC = () => {
         return (
             <div className="admin-container">
                 <Helmet>
-                    <title>Admin Login - Meritocracy</title>
+                    <title>Admin Login - SciWard</title>
                 </Helmet>
                 <div className="admin-card login-card">
                     <h1>Admin Access</h1>
@@ -134,7 +169,7 @@ const Admin: React.FC = () => {
     return (
         <div className="admin-container">
             <Helmet>
-                <title>Admin Dashboard - Meritocracy</title>
+                <title>Admin Dashboard - SciWard</title>
             </Helmet>
             <div className="admin-header">
                 <h1>Admin Dashboard</h1>
@@ -154,12 +189,18 @@ const Admin: React.FC = () => {
                         <div className="status-item">
                             <span className="label">Next Scheduled Run:</span>
                             <span className="value">
-                                {status?.cronStatus?.nextRun ? new Date(status.cronStatus.nextRun).toLocaleString() : 'Not scheduled'}
+                                {status?.cronStatus?.nextRun
+                                    ? `${new Date(status.cronStatus.nextRun).toLocaleString()} (testing only)`
+                                    : 'Testing only'}
                             </span>
                         </div>
                         <div className="status-item">
-                            <span className="label">Schedule:</span>
+                            <span className="label">Weekly Schedule (UTC):</span>
                             <span className="value">{status?.cronStatus?.schedule || 'Unknown'}</span>
+                        </div>
+                        <div className="status-item">
+                            <span className="label">Execution State:</span>
+                            <span className="value">{status?.cronStatus?.running ? 'Running now' : 'Idle'}</span>
                         </div>
                     </div>
 
@@ -183,12 +224,27 @@ const Admin: React.FC = () => {
                             onClick={triggerReWorthAssessment}
                             disabled={triggering || reassessing}
                         >
-                            {reassessing ? 'Running Re-worth-assessment...' : 'Run Re-worth-assessment for Onboarded Users'}
+                            {reassessing ? 'Running Quarterly Review...' : 'Run Quarterly Review for Onboarded Users'}
                         </button>
                     </div>
 
                     {message && <div className={`message ${message.type}`}>{message.text}</div>}
                 </div>
+
+                {status?.salaryX && (
+                    <section className="admin-card">
+                        <h2>Salary posts on X</h2>
+                        <p>{status.salaryX.connected ? '@SalariesScience is connected.' : 'Connect @SalariesScience to publish salary estimates.'}</p>
+                        {!status.salaryX.configured && <p>Set <code>X_OAUTH2_CLIENT_ID</code> on the server to enable authorization.</p>}
+                        <p>Register this callback URL in the X Developer Console.</p>
+                        <p className="salary-x-callback"><code>{status.salaryX.redirectUri}</code></p>
+                        <button type="button" className="trigger-button" onClick={connectX}
+                            disabled={connectingX || !status.salaryX.configured}>
+                            {connectingX ? 'Opening X…' : status.salaryX.connected ? 'Reconnect @SalariesScience' : 'Connect @SalariesScience'}
+                        </button>
+                        {xError && <p className="message error" role="alert">{xError}</p>}
+                    </section>
+                )}
 
                 {triggering && (
                     <div className="admin-card processing-card">
@@ -202,10 +258,10 @@ const Admin: React.FC = () => {
 
                 {reassessing && (
                     <div className="admin-card processing-card">
-                        <h2>Processing Re-worth-assessment</h2>
+                        <h2>Processing Quarterly Review</h2>
                         <div className="loader-container">
                             <div className="loader"></div>
-                            <p>The reassessment process is running for all onboarded users. This may take several minutes.</p>
+                            <p>The quarterly active-user review and re-worth-assessment is running for all onboarded users. This may take several minutes.</p>
                         </div>
                     </div>
                 )}

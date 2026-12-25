@@ -5,13 +5,9 @@ import Leaderboard from '../components/Leaderboard'
 import { useAuth } from '../contexts/AuthContext'
 import { Helmet } from 'react-helmet-async'
 import Canonical from '../components/Canonical'
-
-interface WorldGdpData {
-  worldGdp: number;
-  formatted: string;
-  currency: string;
-  lastUpdated: string;
-}
+import { getFrontendOrigin } from '../config/origins'
+import { useWorldGdp } from '../hooks/useWorldGdp'
+import { formatGdpSharePercentage } from '../utils/gdp'
 
 interface UserGdpShareData {
   userId: number;
@@ -21,15 +17,20 @@ interface UserGdpShareData {
   formatted?: string;
 }
 
-export default function Home() {
+interface HomeProps {
+  initialWorldGdp?: WorldGdpData
+}
+
+export default function Home({ initialWorldGdp }: HomeProps) {
+  const frontendOrigin = getFrontendOrigin()
   const { user, isAuthenticated, refreshUser } = useAuth()
   const location = useLocation()
   const [primaryNetworkAddress, setPrimaryNetworkAddress] = useState<string | null>(null)
-  const [worldGdp, setWorldGdp] = useState<WorldGdpData | null>(null)
   const [userGdpShare, setUserGdpShare] = useState<UserGdpShareData | null>(null)
   const [salaryStats, setSalaryStats] = useState<SalaryStats | null>(null)
   const [copySuccess, setCopySuccess] = useState(false)
   const showEvaluationCTA = !user?.onboarded
+  const worldGdp = useWorldGdp(initialWorldGdp ?? null)
 
   const formatUsd = (value: number) =>
     value.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 })
@@ -51,22 +52,6 @@ export default function Home() {
     }
 
     fetchPrimaryNetworkAddress()
-  }, [])
-
-  // TODO@P3: duplicate code
-  useEffect(() => {
-    const fetchWorldGdp = async () => {
-      try {
-        const response = await api.get('/api/global/gdp')
-        if (response.data.success) {
-          setWorldGdp(response.data.data)
-        }
-      } catch (error) {
-        console.error('Failed to fetch world GDP:', error)
-      }
-    }
-
-    fetchWorldGdp()
   }, [])
 
   useEffect(() => {
@@ -143,8 +128,8 @@ export default function Home() {
   return (
     <div>
       <Helmet>
-        <title>Meritocracy DAO – Funding Scientists & Open-Source</title>
-        <meta name="description" content="Meritocracy is a DeSci DAO that funds scientists and open-source developers through transparent governance." />
+        <title>SciWard: AI Funding for Scientists &amp; Open-Source Developers</title>
+        <meta name="description" content="Free AI-powered platform paying weekly crypto grants to scientists and open-source developers for measurable work. Connect your accounts for a free evaluation." />
         <script type="application/ld+json">
         {`
 {
@@ -152,48 +137,48 @@ export default function Home() {
   "@graph": [
    {
       "@type": "Organization",
-      "@id": "https://merit.science-dao.org/#organization",
-      "name": "Meritocracy",
-      "url": "https://merit.science-dao.org",
-      "description": "A decentralized science (DeSci) DAO that funds scientists and open-source developers through transparent governance.",
-      "logo": "https://merit.science-dao.org/logo.png",
+      "@id": "${frontendOrigin}/#organization",
+      "name": "SciWard",
+      "url": "${frontendOrigin}",
+      "description": "An AI-powered funding platform for scientists and open-source developers.",
+      "logo": "${frontendOrigin}/ward.png",
       "sameAs": [
         "https://science-dao.org"
       ]
     },
     {
       "@type": "WebSite",
-      "@id": "https://merit.science-dao.org/#website",
-      "url": "https://merit.science-dao.org",
-      "name": "Meritocracy DAO",
+      "@id": "${frontendOrigin}/#website",
+      "url": "${frontendOrigin}",
+      "name": "SciWard",
       "description": "A decentralized funding platform for scientists and open-source developers.",
       "publisher": {
-        "@id": "https://merit.science-dao.org/#organization"
+        "@id": "${frontendOrigin}/#organization"
       }
     },
     {
       "@type": "WebPage",
-      "@id": "https://merit.science-dao.org/#webpage",
-      "url": "https://merit.science-dao.org",
-      "name": "Meritocracy: DAO for Funding Scientists and Open-Source Developers",
-      "description": "Meritocracy is a decentralized science DAO that distributes funding to scientists and open-source developers based on measurable contributions.",
+      "@id": "${frontendOrigin}/#webpage",
+      "url": "${frontendOrigin}",
+      "name": "SciWard: Funding Scientists and Open-Source Developers",
+      "description": "SciWard distributes funding to scientists and open-source developers based on measurable contributions.",
       "isPartOf": {
-        "@id": "https://merit.science-dao.org/#website"
+        "@id": "${frontendOrigin}/#website"
       },
       "about": {
-        "@id": "https://merit.science-dao.org/#software"
+        "@id": "${frontendOrigin}/#software"
       }
     },
     {
       "@type": "SoftwareApplication",
-      "@id": "https://merit.science-dao.org/#software",
-      "name": "Meritocracy",
+      "@id": "${frontendOrigin}/#software",
+      "name": "SciWard",
       "applicationCategory": "BlockchainApplication",
       "operatingSystem": "Web",
-      "url": "https://merit.science-dao.org",
-      "description": "A decentralized science DAO platform that funds scientists and open-source developers through transparent governance and voting.",
+      "url": "${frontendOrigin}",
+      "description": "An AI-powered funding platform for scientists and open-source developers.",
       "creator": {
-        "@id": "https://merit.science-dao.org/#organization"
+        "@id": "${frontendOrigin}/#organization"
       },
       "offers": {
         "@type": "Offer",
@@ -205,9 +190,9 @@ export default function Home() {
 }`}
         </script>
       </Helmet>
-      <Canonical baseUrl="https://merit.science-dao.org" />
-      <h1>Meritocracy: A DAO<sup><a href='https://science-dao.org/dao-status/'>*</a></sup> for Funding Scientists and Open-Source Developers</h1>
-      <p>Meritocracy is a decentralized science (DeSci) DAO that distributes funding to scientists and open-source developers based on measurable contributions. The system uses transparent voting, reputation signals, and on-chain records to allocate resources without traditional grant committees.</p>
+      <Canonical baseUrl={frontendOrigin} />
+      <h1>SciWard: Funding Scientists and Open-Source Developers</h1>
+      <p>SciWard is an AI-powered funding platform that distributes donations to scientists and open-source developers based on measurable contributions.</p>
       <p>After you connect your accounts, this app asks AI to analyze your works and assigns you a weekly payment, if you are a scientist or free software developer. The service is entirely free for you, you even don't pay blockchain gas fees.</p>
       {showEvaluationCTA && (
         <div className="card evaluation-callout">
@@ -217,35 +202,39 @@ export default function Home() {
         </div>
       )}
       <div className="card">
-        <h2>🌍 World Economy</h2>
+        <p><span aria-hidden="true">🌍</span> World Economy</p>
         {worldGdp ? (
           <div>
-            <p>💰 <strong>World GDP:</strong> {worldGdp.formatted} {worldGdp.currency}</p>
+            <p><span aria-hidden="true">💰</span> <strong>World GDP:</strong> {worldGdp.formatted} {worldGdp.currency}</p>
             <p style={{ fontSize: '0.9rem', color: '#888' }}>
-              Last updated: {new Date(worldGdp.lastUpdated).toLocaleDateString()}
+              Last updated: {new Intl.DateTimeFormat('en-GB', {
+                day: 'numeric',
+                month: 'long',
+                year: 'numeric'
+              }).format(new Date(worldGdp.lastUpdated))}
             </p>
           </div>
         ) : (
-          <p>📊 <strong>World GDP:</strong> Data not available</p>
+          <p><span aria-hidden="true">📊</span>  <strong>World GDP:</strong> Data not available</p>
         )}
       </div>
 
       {salaryStats && (
         <div className="card">
-          <h2>💹 Recommended Salaries (All Users)</h2>
+          <h2><span aria-hidden="true">💹</span> Recommended Salaries (All Users)</h2>
           <p style={{ marginBottom: '0.25rem' }}>📈 <strong>Total recommended salary:</strong> {formatUsd(salaryStats.totalRecommendedSalary)} across {salaryStats.userCount} users</p>
           <p style={{ marginBottom: '0.25rem' }}>⚖️ <strong>Average recommended salary:</strong> {formatUsd(salaryStats.averageRecommendedSalary)}</p>
-          <p>🧮 <strong>Median recommended salary:</strong> {formatUsd(salaryStats.medianRecommendedSalary)}</p>
+          <p><span aria-hidden="true">🧮</span> <strong>Median recommended salary:</strong> {formatUsd(salaryStats.medianRecommendedSalary)}</p>
         </div>
       )}
     
       {userGdpShare && (
         <div className="card">
-          <h2>💼 Your Economic Share</h2>
+          <h2><span aria-hidden="true">💼</span> Your Economic Share</h2>
           {userGdpShare.shareInGDP !== null ? (
             <div>
-              <p>🎯 <strong>Your Recommended (yearly) Salary:</strong>{" "}
-                {userGdpShare.shareInGDP.toString()}{" = "}
+              <p><span aria-hidden="true">🎯</span> <strong>Your Recommended (yearly) Salary:</strong>{" "}
+                {formatGdpSharePercentage(userGdpShare.shareInGDP)} of GDP{" = "}
                 {worldGdp ? `$${(userGdpShare.shareInGDP * worldGdp.worldGdp).toLocaleString()}` : "Calculating..."}</p>
               <p style={{ fontSize: '0.9rem', color: '#888' }}>
                 This represents your calculated portion of the world economy based on your contributions
@@ -253,7 +242,7 @@ export default function Home() {
             </div>
           ) : (
             <div>
-              <p>⏳ <strong>Your Recommended (yearly) Salary:</strong> Not yet calculated</p>
+              <p><span aria-hidden="true">⏳</span> <strong>Your Recommended (yearly) Salary:</strong> Not yet calculated</p>
               <p style={{ fontSize: '0.9rem', color: '#888' }}>
                 Complete your profile and evaluation to receive your economic share calculation
               </p>
@@ -277,7 +266,7 @@ export default function Home() {
               marginBottom: '1rem'
             }}>
               <p style={{ margin: 0, color: '#92400e', fontWeight: '600' }}>
-                🎉 <strong>You have already been onboarded!</strong>
+                <span aria-hidden="true">🎉</span> <strong>You have already been onboarded!</strong>
               </p>
               <p style={{ margin: '0.5rem 0 0 0', color: '#92400e', fontSize: '0.9rem' }}>
                 Your evaluation process has been completed. You can view your progress and results in the <a href="/logs" style={{ color: '#b45309', textDecoration: 'underline' }}>Logs</a> page.
@@ -293,23 +282,22 @@ export default function Home() {
         </div>
       )}
       <div style={{textAlign: 'left'}}>
-        <h2>What is AI Internet-Meritocracy?</h2>
-        <p>Meritocracy is a decentralized science DAO that funds researchers through transparent governance.</p>
-        <p>Meritocracy is:</p>
+        <h2>What is SciWard?</h2>
+        <p>SciWard is an AI-powered funding platform for researchers and open-source developers.</p>
+        <p>SciWard is:</p>
         <ul>
-          <li>A decentralized funding platform</li>
-          <li>Built as a DeSci DAO</li>
+          <li>An AI-powered funding platform</li>
           <li>Focused on science and open-source software</li>
-          <li>Governed by contributors instead of institutions</li>
+          <li>Uses transparent evaluation and audit logs</li>
         </ul>
-        <h2>How Meritocracy Works</h2>
+        <h2>How SciWard Works</h2>
         <p>The app asks the AI, what portion of the global GDP a user is worth based on analyzing his/her Web accounts, and then gives him/her the proportional share of donated funds.</p>
         <h2>Who Can Apply</h2>
         <p>Everybody who has published any research or software can apply. Science degree is <em>not</em> required.</p>
         <h2>How Funding Decisions Are Made</h2>
         <p>Funding decisions are made by an AI, whose reasonings are transparently published in Audit Logs. AI is oversaw by voters to prevent scams such as prompt injections, banning a user.</p>
-        <h2>About the Organization</h2>
-        <p>Meritocracy is an initiative of <a target='_blank' href="https://science-dao.org">World Science DAO</a>, a decentralized organization working on open scientific funding models.</p>
+        <h2>About SciWard</h2>
+        <p>SciWard supports open scientific funding models.</p>
       </div>
     </div>
   )

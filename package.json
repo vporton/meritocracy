@@ -36,18 +36,24 @@
     "template"
   ],
   "author": "",
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "overrides": {
     "flexible-batches": {
       "openai": "6.22.0"
-    }
+    },
+    "utf-8-validate": "5.0.10",
+    "react": "19.2.0",
+    "react-dom": "19.2.0"
   },
   "dependencies": {
+    "@icp-sdk/core": "5.4.0",
     "@types/node": "^25.3.0",
     "concurrently": "^10.0.3",
-    "eslint": "^10.0.1",
+    "eslint": "^9.39.5",
+    "prisma": "^7.9.0",
     "serve": "^14.2.6",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "zod": "4.6.6"
   },
   "packageManager": "npm@11.10.1"
 }

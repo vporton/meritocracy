@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { getFrontendOrigin } from '../config/origins'
 import './SocialShareButtons.css'
 
 interface SocialShareButtonsProps {
@@ -8,12 +9,12 @@ interface SocialShareButtonsProps {
 }
 
 export default function SocialShareButtons({
-  title = 'Meritocracy DAO',
+  title = 'SciWard',
   text = 'Funding scientists and open-source developers through transparent governance.',
   url,
 }: SocialShareButtonsProps) {
   const [copied, setCopied] = useState(false)
-  const shareUrl = useMemo(() => url || window.location.href, [url])
+  const shareUrl = useMemo(() => url || getFrontendOrigin(), [url])
   const encodedUrl = encodeURIComponent(shareUrl)
   const encodedText = encodeURIComponent(text)
   const encodedTitle = encodeURIComponent(title)
@@ -37,8 +38,8 @@ export default function SocialShareButtons({
   }
 
   return (
-    <section className="social-share-card" aria-label="Share Meritocracy" data-nosnippet="data-nosnippet">
-      <p className="social-share-title">Share Meritocracy</p>
+    <section className="social-share-card" aria-label="Share SciWard" data-nosnippet="data-nosnippet">
+      <p className="social-share-title">Share SciWard</p>
       <div className="social-share-list">
         {links.map((link) => (
           <a

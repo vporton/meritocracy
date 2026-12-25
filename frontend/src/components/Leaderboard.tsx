@@ -1,18 +1,12 @@
 import { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
-import api, { usersApi, LeaderboardEntry } from '../services/api'
+import { usersApi, LeaderboardEntry } from '../services/api'
+import { useWorldGdp } from '../hooks/useWorldGdp'
+import { formatGdpSharePercentage } from '../utils/gdp'
 
 interface LeaderboardProps {
   limit?: number;
   showTop?: number; // Number of top entries to show by default
-}
-
-// TODO@P3: duplicate code
-interface WorldGdpData {
-  worldGdp: number;
-  formatted: string;
-  currency: string;
-  lastUpdated: string;
 }
 
 function Leaderboard({ limit = 100, showTop = 10 }: LeaderboardProps) {
@@ -20,23 +14,7 @@ function Leaderboard({ limit = 100, showTop = 10 }: LeaderboardProps) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [showAll, setShowAll] = useState(false)
-  const [worldGdp, setWorldGdp] = useState<WorldGdpData | null>(null)
-
-  // TODO@P3: duplicate code
-  useEffect(() => {
-    const fetchWorldGdp = async () => {
-      try {
-        const response = await api.get('/api/global/gdp')
-        if (response.data.success) {
-          setWorldGdp(response.data.data)
-        }
-      } catch (error) {
-        console.error('Failed to fetch world GDP:', error)
-      }
-    }
-
-    fetchWorldGdp()
-  }, [])
+  const worldGdp = useWorldGdp()
 
   useEffect(() => {
     const fetchLeaderboard = async () => {
@@ -79,7 +57,7 @@ function Leaderboard({ limit = 100, showTop = 10 }: LeaderboardProps) {
   if (loading) {
     return (
       <div className="card">
-        <h3>🏆 Internet contributors leaderboard</h3>
+        <h3><span aria-hidden="true">🏆</span> Internet contributors leaderboard</h3>
         <div style={{ textAlign: 'center', padding: '2rem' }}>
           <div className="loading">Loading leaderboard...</div>
         </div>
@@ -90,9 +68,9 @@ function Leaderboard({ limit = 100, showTop = 10 }: LeaderboardProps) {
   if (error) {
     return (
       <div className="card">
-        <h3>🏆 Internet contributors leaderboard</h3>
+        <h3><span aria-hidden="true">🏆</span> Internet contributors leaderboard</h3>
         <div className="error">
-          ❌ {error}
+          <span aria-hidden="true">❌</span> {error}
         </div>
       </div>
     )
@@ -101,7 +79,7 @@ function Leaderboard({ limit = 100, showTop = 10 }: LeaderboardProps) {
   if (leaderboard.length === 0) {
     return (
       <div className="card">
-        <h3>🏆 Internet contributors leaderboard</h3>
+        <h3><span aria-hidden="true">🏆</span> Internet contributors leaderboard</h3>
         <div style={{ textAlign: 'center', padding: '2rem' }}>
           <p>📊 No GDP shares have been calculated yet</p>
           <p style={{ fontSize: '0.9rem', color: '#888' }}>
@@ -114,9 +92,12 @@ function Leaderboard({ limit = 100, showTop = 10 }: LeaderboardProps) {
 
   return (
     <div className="card">
-      <h3>🏆 Internet contributors leaderboard</h3>
+      <h3><span aria-hidden="true">🏆</span> Internet contributors leaderboard</h3>
       <p style={{ fontSize: '0.9rem', color: '#888', marginBottom: '1rem' }}>
         Top contributors to the world economy ({leaderboard.length} total)
+      </p>
+      <p style={{ marginTop: '-0.5rem', marginBottom: '1rem' }}>
+        <Link to="/user-audit-logs" className="audit-link">Browse all users’ audit logs</Link>
       </p>
 
       <div className="leaderboard-container">
@@ -148,10 +129,11 @@ function Leaderboard({ limit = 100, showTop = 10 }: LeaderboardProps) {
               >
                 Audit Logs
               </Link>
+              {' '}
               <span className="leaderboard-name" title={`User #${entry.userId}: ${entry.name}`}>{entry.name}</span>
             </div>
             <div className="col-share">
-              <span className="share-percent">{entry.shareInGDP} of GDP</span>
+              <span className="share-percent">{formatGdpSharePercentage(entry.shareInGDP)} of GDP</span>
               {worldGdp && (
                 <span className="share-value">
                   {' = '}${(entry.shareInGDP * worldGdp.worldGdp).toLocaleString()}

@@ -1,6 +1,8 @@
+import type { AiResult } from '@prisma/client';
 import { prisma } from '../lib/prisma.js';
 import emailService from './EmailService.js';
 import { GlobalDataService } from './GlobalDataService.js';
+import { RESEARCH_EVALUATION_RUNNER, summarizeResearchTask } from './research/evaluationJob.js';
 import { getUserEmailAddresses, obfuscateEmailsInValue } from './userEmailUtils.js';
 
 interface AssessmentWorthValue {
@@ -20,6 +22,25 @@ interface AssessmentPagination {
 interface PaginatedAssessments {
   items: any[];
   pagination: AssessmentPagination;
+}
+
+function getRestrictedFailureExplanation(results: AiResult[], reason: string | null): string | undefined {
+  const status = reason === 'BASELINE_UNAVAILABLE' ? 'REVIEW_REQUIRED' : reason;
+  const [latest] = results
+    .filter(result => result.resultKind === 'worth_restricted' && result.status === status)
+    .sort((a, b) => b.id - a.id);
+  const payload = latest?.result;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return undefined;
+  return typeof payload.explanation === 'string' ? payload.explanation.trim() || undefined : undefined;
+}
+
+function getModelVersion(requestData: string): string | undefined {
+  try {
+    const request = JSON.parse(requestData) as { model?: unknown };
+    return typeof request.model === 'string' ? request.model : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export class BanVotingService {
@@ -174,7 +195,6 @@ export class BanVotingService {
       select: {
         id: true,
         name: true,
-        email: true,
         shareInGDP: true,
         bannedTill: true, // Need this to know if they are banned
         githubHandle: true,
@@ -216,7 +236,6 @@ export class BanVotingService {
       return {
         id: user.id,
         name: user.name,
-        email: user.email,
         shareInGDP: user.shareInGDP,
         bannedTill: user.bannedTill,
         isBanned: !!(user.bannedTill && user.bannedTill > new Date()),
@@ -261,23 +280,17 @@ export class BanVotingService {
     const worldGdp = await GlobalDataService.getWorldGdp();
     const userEmails = await getUserEmailAddresses(prisma, userId);
 
-    // 1. Find all WorthAssessmentRunner tasks for this user
     const tasks = await prisma.task.findMany({
       where: {
-        runnerClassName: 'WorthAssessmentRunner',
-        runnerData: {
-          contains: `"userId":${userId}`
-        }
+        runnerClassName: { in: ['WorthAssessmentRunner', RESEARCH_EVALUATION_RUNNER] },
+        runnerData: { startsWith: '{"userId":' + userId + ',' }
       },
       include: {
-        Batches: {
-          include: {
-            batchMappings: true
-          }
-        },
-        NonBatches: {
-          include: {
-            nonbatchMappings: true
+        aiResults: { include: { sources: { orderBy: { ordinal: 'asc' } } } },
+        openaiLogs: {
+          select: {
+            customId: true,
+            requestData: true
           }
         }
       },
@@ -288,17 +301,38 @@ export class BanVotingService {
     const results: any[] = [];
 
     for (const task of tasks) {
-      // Find all mappings associated with this task
-      const batchMappings = task.Batches.flatMap(b => b.batchMappings);
-      const nonbatchMappings = task.NonBatches.flatMap(nb => nb.nonbatchMappings);
-
-      const allMappings = [
-        ...batchMappings.map(m => ({ customId: m.customId, response: m.response, createdAt: m.createdAt })),
-        ...nonbatchMappings.map(m => ({ customId: m.customId, response: m.response, createdAt: m.createdAt }))
-      ];
-
-      if (allMappings.length === 0) {
-        // If no mappings yet, it might be pending
+      if (task.runnerClassName === RESEARCH_EVALUATION_RUNNER) {
+        const evaluation = summarizeResearchTask(task);
+        const disposition = evaluation?.status;
+        const timestamp = task.completedAt ?? task.createdAt;
+        if (disposition === 'NO_RECOMMENDATION' || disposition === 'CANCELLED') {
+          results.push({
+            text: disposition === 'NO_RECOMMENDATION'
+              ? obfuscateEmailsInValue(
+                  getRestrictedFailureExplanation(task.aiResults, evaluation?.reason ?? null) ??
+                    'No explanation was recorded for this evaluation.',
+                  userEmails,
+                )
+              : 'This evaluation was interrupted.',
+            sources: [],
+            timestamp,
+            isNoRecommendation: disposition === 'NO_RECOMMENDATION',
+            isError: disposition === 'CANCELLED',
+          });
+          continue;
+        }
+        if (disposition === 'APPLIED') {
+          const { selection } = JSON.parse(task.runnerData!);
+          results.push({
+            text: selection.explanation,
+            sources: [],
+            timestamp,
+            worthValues: this.extractWorthValues(selection.selected, worldGdp),
+            isApplied: true,
+          });
+        }
+      }
+      if (task.aiResults.length === 0) {
         if (task.status === 'NOT_STARTED' || task.status === 'INITIATED') {
           results.push({
             text: 'Research in progress... The AI is currently searching for info or analyzing data.',
@@ -310,13 +344,13 @@ export class BanVotingService {
         continue;
       }
 
-      for (const mapping of allMappings) {
-        if (!mapping.response) {
+      for (const aiResult of task.aiResults) {
+        if (aiResult.status !== 'SUCCEEDED' || !aiResult.result) {
           if (task.status === 'NOT_STARTED' || task.status === 'INITIATED') {
             results.push({
               text: 'Research in progress... Response not yet stored.',
               sources: [],
-              timestamp: mapping.createdAt,
+              timestamp: aiResult.createdAt,
               isPending: true
             });
           }
@@ -324,87 +358,30 @@ export class BanVotingService {
         }
 
         try {
-          const response = JSON.parse(mapping.response);
-          const sources: string[] = [];
-          let rationale = '';
-          let worthValues: AssessmentWorthValue[] = this.extractWorthValues(response, worldGdp);
-
-          // 1. Check root level for common fields (e.g. from Fake Mode)
-          if (response.why) rationale = response.why;
-
-          if (response.sources && Array.isArray(response.sources)) {
-            sources.push(...response.sources);
-          }
-
-          // 2. Explore nested structures (OpenAI Output structure)
-          // The response structure typically has an "output" array
-          const outputArr = response.output || (response.choices ? [response] : []);
-
-          outputArr.forEach((item: any) => {
-            // Extract sources from web_search_call
-            if (item.type === 'web_search_call') {
-              if (item.action?.url) sources.push(item.action.url);
-              if (item.action?.sources) {
-                item.action.sources.forEach((s: any) => {
-                  if (s.url) sources.push(s.url);
-                });
-              }
-            }
-
-            // Extract rationale and citations from message content
-            if (item.content) {
-              item.content.forEach((c: any) => {
-                // Support both 'text' and 'output_text' (new GPT-5 mini format)
-                if ((c.type === 'text' || c.type === 'output_text') && c.text) {
-                  // Extract citations from annotations if present
-                  if (c.annotations && Array.isArray(c.annotations)) {
-                    c.annotations.forEach((ann: any) => {
-                      if (ann.type === 'url_citation' && ann.url) {
-                        sources.push(ann.url);
-                      }
-                    });
-                  }
-
-                  // Try to parse the text as JSON to find hidden 'why'
-                  try {
-                    const json = JSON.parse(c.text);
-                    if (json.why) rationale = json.why;
-                    if (json.sources && Array.isArray(json.sources)) {
-                      sources.push(...json.sources);
-                    }
-                    worthValues = this.mergeWorthValues(worthValues, this.extractWorthValues(json, worldGdp));
-                  } catch (e) {
-                    // Not JSON, or doesn't have 'why' - use as raw text if we don't have rationale yet
-                    if (!rationale) rationale = c.text;
-                  }
-                }
-              });
-            } else if (item.choices?.[0]?.message?.content) {
-              // Standard chat completion structure
-              const content = item.choices[0].message.content;
-              try {
-                const json = JSON.parse(content);
-                if (json.why) rationale = json.why;
-                if (json.sources && Array.isArray(json.sources)) sources.push(...json.sources);
-                worthValues = this.mergeWorthValues(worthValues, this.extractWorthValues(json, worldGdp));
-              } catch (e) {
-                if (!rationale) rationale = content;
-              }
-            }
-          });
+          const response = aiResult.result as Record<string, unknown>;
+          const sources = aiResult.sources.map(source => source.url);
+          const assessment = response.assessment ?? response;
+          const rationale = typeof (assessment as Record<string, unknown>).why === 'string'
+            ? (assessment as { why: string }).why : '';
+          const stream = aiResult.resultKind === 'worth_restricted' ? 'Restricted assessment' :
+            aiResult.resultKind === 'worth_open' ? 'Open-web assessment' : 'Historical web-only assessment';
+          const worthValues = this.extractWorthValues(assessment, worldGdp);
+          const openaiLog = task.openaiLogs.find(log => log.customId === aiResult.customId);
 
           results.push({
-            text: obfuscateEmailsInValue(rationale || 'No rationale available in stored response.', userEmails),
+            text: obfuscateEmailsInValue(stream + '\n\n' + (rationale || 'No rationale available in stored response.'), userEmails),
             sources: obfuscateEmailsInValue([...new Set(sources)], userEmails),
-            timestamp: task.completedAt || mapping.createdAt,
+            timestamp: task.completedAt || aiResult.createdAt,
             worthValues,
+            isSample: aiResult.resultKind === 'worth_restricted' || aiResult.resultKind === 'worth_open',
+            modelVersion: typeof response.model === 'string' ? response.model : openaiLog ? getModelVersion(openaiLog.requestData) : undefined,
             isError: task.status === 'CANCELLED'
           });
         } catch (e) {
           results.push({
             text: `Error parsing stored response for assessment.`,
             sources: [],
-            timestamp: mapping.createdAt,
+            timestamp: aiResult.createdAt,
             isError: true
           });
         }

@@ -8,11 +8,15 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import './db-secrets.js';
 
 import userRoutes from './routes/users.js';
 import authRoutes from './routes/auth.js';
 import evaluationRoutes from './routes/evaluation.js';
+import { TaskManager } from './services/TaskManager.js';
 import globalRoutes from './routes/global.js';
 import logsRoutes from './routes/logs.js';
 import cronRoutes from './routes/cron.js';
@@ -20,11 +24,15 @@ import multiNetworkGasRoutes from './routes/multi-network-gas.js';
 import cleanupRoutes from './routes/cleanup.js';
 import adminRoutes from './routes/admin.js';
 import banVotingRoutes from './routes/banVoting.js';
+import salaryCalculatorRoutes from './routes/salaryCalculator.js';
+import { salaryXCallbackPath } from './services/salaryCalculator/xConnection.js';
+import { calculatorPath } from './services/salaryCalculator/input.js';
+import { startSalaryCalculatorWorker } from './services/salaryCalculator/worker.js';
 
 // Register TaskRunners
 import { registerAllRunners } from './runners/OpenAIRunners.js';
 import { GlobalDataService } from './services/GlobalDataService.js';
-import { cronService } from './services/cronServiceInstance.js';
+import { multiNetworkGasTokenDistributionService } from './services/MultiNetworkGasTokenDistributionService.js';
 import { prisma } from './lib/prisma.js';
 
 // Register all TaskRunners on startup
@@ -32,30 +40,102 @@ registerAllRunners();
 
 const app = express();
 const PORT = process.env.PORT || 3001;
+const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
+const apiUrl = process.env.API_URL || `http://localhost:${PORT}`;
+const frontendHost = new URL(frontendUrl).hostname;
+const frontendOrigin = new URL(frontendUrl).origin;
+const backendDirname = path.dirname(fileURLToPath(import.meta.url));
+const frontendDistPath = path.resolve(backendDirname, '../../frontend/dist');
+const frontendIndexPath = path.join(frontendDistPath, 'index.html');
+const frontendAssetsAvailable = fs.existsSync(frontendIndexPath);
+const frontendStatic = frontendAssetsAvailable ? express.static(frontendDistPath, { index: false }) : null;
+const reownConnectSrc = [
+  'https://rpc.walletconnect.com',
+  'https://rpc.walletconnect.org',
+  'https://relay.walletconnect.com',
+  'https://relay.walletconnect.org',
+  'wss://relay.walletconnect.com',
+  'wss://relay.walletconnect.org',
+  'https://pulse.walletconnect.com',
+  'https://pulse.walletconnect.org',
+  'https://api.web3modal.com',
+  'https://api.web3modal.org',
+  'https://keys.walletconnect.com',
+  'https://keys.walletconnect.org',
+  'https://notify.walletconnect.com',
+  'https://notify.walletconnect.org',
+  'https://echo.walletconnect.com',
+  'https://echo.walletconnect.org',
+  'https://push.walletconnect.com',
+  'https://push.walletconnect.org',
+  'wss://www.walletlink.org',
+  'https://cca-lite.coinbase.com',
+] as const;
+const evmRpcConnectSrc = [
+  'https://eth.merkle.io',
+  'https://11155111.rpc.thirdweb.com',
+  'https://polygon-rpc.com',
+  'https://arb1.arbitrum.io/rpc',
+  'https://mainnet.optimism.io',
+  'https://mainnet.base.org',
+  'https://forno.celo.org',
+] as const;
+
+const isFrontendHost = (host?: string) => Boolean(host && host === frontendHost);
+const isLocalhostOrigin = (origin?: string) => {
+  if (!origin) {
+    return false;
+  }
+
+  try {
+    const { hostname } = new URL(origin);
+    return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '0.0.0.0' || hostname === '::1';
+  } catch {
+    return false;
+  }
+};
 
 // Middleware
 app.use(helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
-      scriptSrc: ["'self'", "'unsafe-inline'"],
+      scriptSrc: ["'self'", "'unsafe-inline'", 'https://www.googletagmanager.com'],
       styleSrc: ["'self'", "'unsafe-inline'"],
       imgSrc: ["'self'", "data:", "https:"],
-      connectSrc: ["'self'", process.env.API_URL!],
-      frameSrc: ["'self'"],
+      fontSrc: ["'self'", 'https://fonts.gstatic.com', 'https://fonts.reown.com'],
+      connectSrc: [
+        "'self'", process.env.API_URL!, ...reownConnectSrc, ...evmRpcConnectSrc,
+        'https://www.googletagmanager.com', 'https://*.google-analytics.com', 'https://*.google.com',
+      ],
+      frameSrc: ["'self'", 'https://verify.walletconnect.com', 'https://verify.walletconnect.org', 'https://secure.walletconnect.com', 'https://secure.walletconnect.org'],
       objectSrc: ["'none'"],
       upgradeInsecureRequests: [],
     },
   },
-  crossOriginOpenerPolicy: { policy: "unsafe-none" },
+  crossOriginOpenerPolicy: { policy: "same-origin-allow-popups" },
 }));
 app.use(cors({
-  origin: process.env.FRONTEND_URL || 'http://localhost:5173',
+  origin: (origin, callback) => {
+    if (!origin) {
+      callback(null, true);
+      return;
+    }
+
+    if (origin === frontendOrigin || (process.env.NODE_ENV !== 'production' && isLocalhostOrigin(origin))) {
+      callback(null, true);
+      return;
+    }
+
+    callback(new Error(`CORS blocked for origin ${origin}`));
+  },
   credentials: true,
 }));
-app.use(morgan('combined'));
+app.use(morgan('combined', { skip: req => req.url.toLowerCase().startsWith(calculatorPath + '/requests/') ||
+  req.path.toLowerCase().replace(/\/$/, '') === salaryXCallbackPath }));
 // Configure body parsing with raw body capture for webhook signature verification
 app.use(express.json({
+  limit: '256kb',
   verify: (req, res, buf, encoding) => {
     if (buf && buf.length) {
       // Store the raw body in the request object for webhook signature verification
@@ -63,12 +143,17 @@ app.use(express.json({
     }
   },
 }));
-app.use(express.urlencoded({ extended: true }));
+app.use(express.urlencoded({ extended: true, limit: '64kb' }));
 
 // Routes
 app.get('/', (req, res) => {
+  if (isFrontendHost(req.hostname) && frontendAssetsAvailable) {
+    res.sendFile(frontendIndexPath);
+    return;
+  }
+
   res.json({
-    message: 'Meritocracy API Server',
+    message: 'SciWard API Server',
     version: '0.0.1',
     status: 'running',
   });
@@ -84,6 +169,27 @@ app.use('/api/multi-network-gas', multiNetworkGasRoutes);
 app.use('/api/cleanup', cleanupRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/ban-voting', banVotingRoutes);
+app.use(calculatorPath, salaryCalculatorRoutes);
+
+if (frontendStatic) {
+  app.use((req, res, next) => {
+    if (!isFrontendHost(req.hostname) || req.method !== 'GET' || req.path.startsWith('/api')) {
+      next();
+      return;
+    }
+
+    frontendStatic(req, res, (err) => {
+      if (err) {
+        next(err);
+        return;
+      }
+
+      if (!res.headersSent) {
+        res.sendFile(frontendIndexPath);
+      }
+    });
+  });
+}
 
 // Error handling middleware
 app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
@@ -96,6 +202,18 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
 
 // 404 handler
 app.use((req, res) => {
+  if (isFrontendHost(req.hostname) && req.method === 'GET') {
+    res.sendFile(frontendIndexPath, (error) => {
+      if (error) {
+        res.status(404).json({
+          error: 'Route not found',
+          message: `Cannot ${req.method} ${req.originalUrl}`,
+        });
+      }
+    });
+    return;
+  }
+
   res.status(404).json({
     error: 'Route not found',
     message: `Cannot ${req.method} ${req.originalUrl}`,
@@ -107,6 +225,11 @@ async function initializeApp() {
   try {
     console.log('🔄 Initializing global data...');
     await GlobalDataService.initializeGlobalData();
+
+    // Resume any distributions that were left pending when the process was interrupted.
+    void multiNetworkGasTokenDistributionService.executePendingTransactions(undefined, 5000).catch(error => {
+      console.error('<span aria-hidden="true">❌</span> Failed to recover pending gas token transactions on startup:', error);
+    });
 
     // Set up monthly GDP update check
     setInterval(async () => {
@@ -123,39 +246,21 @@ async function initializeApp() {
 
     console.log('✅ Global data initialization complete');
 
-    // Initialize cron service
-    console.log('🔄 Initializing cron service...');
-    // Start the bi-monthly evaluation cron job
-    cronService.startBiMonthlyEvaluationCron();
-
-    // Start the weekly gas token distribution cron job
-    cronService.startWeeklyGasDistributionCron();
-
-    // Start the hourly compensation payout cron job
-    cronService.startCompensationPayoutCron();
-
-    // Start the monthly disconnected account cleanup cron job
-    cronService.startMonthlyCleanupCron();
-
-    console.log('✅ Cron service initialization complete');
-
     // Graceful shutdown handling
     process.on('SIGINT', () => {
       console.log('🛑 Shutting down gracefully...');
-      cronService.destroy();
       prisma.$disconnect();
       process.exit(0);
     });
 
     process.on('SIGTERM', () => {
       console.log('🛑 Shutting down gracefully...');
-      cronService.destroy();
       prisma.$disconnect();
       process.exit(0);
     });
 
   } catch (error) {
-    console.error('❌ Error initializing app:', error);
+    console.error('<span aria-hidden="true">❌</span> Error initializing app:', error);
   }
 }
 
@@ -163,15 +268,28 @@ async function initializeApp() {
 await initializeApp();
 console.log(`📊 Database: ${process.env.DATABASE_URL ? 'Connected' : 'Not configured'}`);
 
+const researchTasks = new TaskManager(prisma);
+async function recoverResearchEvaluations(): Promise<void> {
+  try {
+    await researchTasks.recoverResearchEvaluation();
+  } catch (error) {
+    console.error('Could not recover research evaluations:', error);
+  } finally {
+    setTimeout(() => void recoverResearchEvaluations(), 60_000).unref();
+  }
+}
+
 const server = app.listen(PORT, async () => {
+  void recoverResearchEvaluations();
+  startSalaryCalculatorWorker();
   console.log(`🚀 Server running on http://localhost:${PORT}`);
 });
 
 server.on('error', (error: any) => {
   if (error.code === 'EADDRINUSE') {
-    console.error(`❌ Error: Port ${PORT} is already in use. Please kill the process using it and try again.`);
+    console.error(`<span aria-hidden="true">❌</span> Error: Port ${PORT} is already in use. Please kill the process using it and try again.`);
   } else {
-    console.error('❌ Error starting server:', error);
+    console.error('<span aria-hidden="true">❌</span> Error starting server:', error);
   }
   process.exit(1);
 });

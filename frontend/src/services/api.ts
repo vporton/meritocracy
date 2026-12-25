@@ -1,6 +1,7 @@
 import axios, { AxiosResponse } from 'axios'
+import { getApiOrigin } from '../config/origins'
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001'
+export const API_BASE_URL = getApiOrigin()
 
 const api = axios.create({
   baseURL: API_BASE_URL,
@@ -22,6 +23,7 @@ interface User {
   id: number;
   email?: string;
   emailVerified?: boolean;
+  isDeleted?: boolean;
   emails?: Array<{
     email: string;
     verified: boolean;
@@ -39,15 +41,21 @@ interface User {
   icpAddress?: string | null;
   orcidId?: string;
   githubHandle?: string;
+  githubAccountId?: string | null;
   bitbucketHandle?: string;
   gitlabHandle?: string;
   onboarded: boolean;
   shareInGDP?: number;
+  evaluationBlockedTill?: string | null;
+  evaluationBlockReason?: string | null;
   // KYC fields
   kycStatus?: string;
   kycVerifiedAt?: string;
   kycRejectedAt?: string;
   kycRejectionReason?: string;
+  livelinessStatus?: string;
+  livelinessVerifiedAt?: string;
+  livelinessDueAt?: string;
   createdAt: string;
   updatedAt: string;
   votingPleaUnsubscribed?: boolean;
@@ -109,10 +117,19 @@ interface SalaryStats {
   medianRecommendedSalary: number;
 }
 
+interface TokenPriceQuote {
+  symbol: string;
+  coinId: string;
+  usd: number;
+  lastUpdatedAt: string | null;
+  source: 'coingecko';
+}
+
 interface AuthData {
   ethereumAddress?: string;
   signature?: string;
   message?: string;
+  challengeId?: string;
   name?: string;
   orcidId?: string;
   accessToken?: string;
@@ -161,6 +178,7 @@ interface DBLogEntry {
   };
   status?: string;
   error?: string;
+  deleted?: boolean;
 }
 
 interface LogsFilter {
@@ -195,9 +213,19 @@ interface LeaderboardEntry {
   shareInGDP: number;
 }
 
+interface UserDirectoryPage {
+  items: User[];
+  pagination: {
+    pageSize: number;
+    nextCursor: number | null;
+    hasMore: boolean;
+  };
+}
+
 // Users API
 export const usersApi = {
-  getAll: (): Promise<AxiosResponse<User[]>> => api.get('/api/users'),
+  getAll: (cursor?: number, pageSize = 25): Promise<AxiosResponse<UserDirectoryPage>> =>
+    api.get('/api/users', { params: { ...(cursor ? { cursor } : {}), pageSize } }),
   getById: (id: number): Promise<AxiosResponse<User>> => api.get(`/api/users/${id}`),
   create: (userData: CreateUserData): Promise<AxiosResponse<User>> => api.post('/api/users', userData),
   update: (id: number, userData: UpdateUserData): Promise<AxiosResponse<User>> => api.put(`/api/users/${id}`, userData),
@@ -228,18 +256,24 @@ export const authApi = {
     api.post(`/api/auth/login/${provider}`, userData),
   registerEmail: (email: string, name?: string): Promise<AxiosResponse<{ message: string; user: User; session?: { token: string; expiresAt: string }; requiresVerification?: boolean }>> =>
     api.post('/api/auth/register/email', { email, name }),
-  verifyEmail: (token: string): Promise<AxiosResponse<{ message: string; user: User }>> =>
+  verifyEmail: (token: string): Promise<AxiosResponse<{ message: string; user: User; session: { token: string; expiresAt: string } }>> =>
     api.post('/api/auth/verify/email', { token }),
   resendVerification: (email?: string): Promise<AxiosResponse<{ message: string }>> =>
     api.post('/api/auth/resend-verification', email ? { email } : {}),
-  disconnectProvider: (provider: string, payload?: Record<string, unknown>): Promise<AxiosResponse<{ message: string; user: User }>> =>
+  disconnectProvider: (provider: string, payload?: Record<string, unknown>): Promise<AxiosResponse<{ message: string; user: User | null; deleted?: boolean }>> =>
     api.post(`/api/auth/disconnect/${provider}`, payload || {}),
   logout: (): Promise<AxiosResponse<{ message: string }>> => api.post('/api/auth/logout'),
   getCurrentUser: (): Promise<AxiosResponse<{ user: User }>> => api.get('/api/auth/me'),
+  createEthereumChallenge: (ethereumAddress: string): Promise<AxiosResponse<{ challengeId: string; message: string; expiresAt: string }>> =>
+    api.post('/api/auth/challenge/ethereum', { ethereumAddress }),
+  startOAuth: (provider: string): Promise<AxiosResponse<{ authorizationUrl: string }>> =>
+    api.post(`/api/auth/oauth/${provider}/start`, {}, { withCredentials: true }),
   cleanupSessions: (): Promise<AxiosResponse<{ message: string; deletedCount: number }>> => api.delete('/api/auth/sessions/cleanup'),
   // KYC API
   initiateKyc: (kycToken?: string): Promise<AxiosResponse<{ url: string | null; sessionId: string | null; session?: { token: string; expiresAt: string }; user?: User; skipped?: boolean; message?: string }>> =>
     api.post('/api/auth/kyc/initiate', { kycToken }),
+  initiateLiveliness: (livelinessToken?: string): Promise<AxiosResponse<{ url: string | null; sessionId: string | null; session?: { token: string; expiresAt: string }; user?: User }>> =>
+    api.post('/api/auth/liveliness/initiate', { livelinessToken }),
   getKycStatus: (): Promise<AxiosResponse<{ kycStatus?: string; kycVerifiedAt?: string; kycRejectedAt?: string; kycRejectionReason?: string }>> =>
     api.get('/api/auth/kyc/status'),
 }
@@ -258,10 +292,18 @@ export const logsApi = {
     api.get('/api/logs/types'),
 }
 
+export type SalaryXStatus = {
+  configured: boolean;
+  connected: boolean;
+  redirectUri: string;
+};
+
 // Admin API
 export const adminApi = {
-  getStatus: (password: string): Promise<AxiosResponse<{ gasDistributionEnabled: boolean; cronStatus: any }>> =>
+  getStatus: (password: string): Promise<AxiosResponse<{ gasDistributionEnabled: boolean; cronStatus: any; salaryX: SalaryXStatus }>> =>
     api.get('/api/admin/status', { headers: { 'x-admin-password': password } }),
+  startSalaryXConnection: (password: string): Promise<AxiosResponse<{ authorizeUrl: string }>> =>
+    api.post('/api/admin/salary-x/start', {}, { headers: { 'x-admin-password': password }, withCredentials: true }),
   toggleDistribution: (password: string, enabled: boolean): Promise<AxiosResponse<{ message: string; enabled: boolean }>> =>
     api.post('/api/admin/toggle-distribution', { enabled }, { headers: { 'x-admin-password': password } }),
   triggerDistribution: (password: string): Promise<AxiosResponse<{ message: string; result: any }>> =>
@@ -276,6 +318,11 @@ export const worldGdpApi = {
     api.get('/api/global/gdp'),
 }
 
+export const tokenPricesApi = {
+  get: (symbols: string[]): Promise<AxiosResponse<{ success: boolean; data: { quotes: Record<string, TokenPriceQuote>; source: string; requestedSymbols: string[]; supportedSymbols: string[] } }>> =>
+    api.get('/api/global/token-prices', { params: { symbols: symbols.join(',') } }),
+}
+
 // Add response interceptor for error handling
 api.interceptors.response.use(
   (response) => response,
@@ -286,4 +333,4 @@ api.interceptors.response.use(
 )
 
 export default api
-export type { User, Post, CreateUserData, CreatePostData, UpdateUserData, UpdatePostData, AuthData, DBLogEntry, LogsFilter, LogStats, LogTypes, LeaderboardEntry, SalaryStats }
+export type { User, Post, CreateUserData, CreatePostData, UpdateUserData, UpdatePostData, AuthData, DBLogEntry, LogsFilter, LogStats, LogTypes, LeaderboardEntry, SalaryStats, TokenPriceQuote, UserDirectoryPage }

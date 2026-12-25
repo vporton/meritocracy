@@ -1,4 +1,6 @@
-import { PrismaClient } from '@prisma/client';
+import { SALARY_CALCULATOR_RUNNER } from './salaryCalculator/orders.js';
+import type { Prisma, PrismaClient } from '@prisma/client';
+import { RESEARCH_EVALUATION_RUNNER, userResearchTasks } from './research/evaluationJob.js';
 
 export interface DBLogEntry {
   id: string;
@@ -26,6 +28,7 @@ export interface DBLogEntry {
   details: any;
   status?: string;
   error?: string;
+  deleted?: boolean;
 }
 
 export interface LogsFilter {
@@ -53,8 +56,11 @@ export class DBLogsService {
 
     // Get OpenAI logs
     if (!filter.type || filter.type === 'openai') {
-      const openaiLogs = await this.getOpenAILogs(filter);
-      logs.push(...openaiLogs);
+      const [openaiLogs, researchLogs] = await Promise.all([
+        this.getOpenAILogs(filter),
+        this.getResearchLogs(filter),
+      ]);
+      logs.push(...openaiLogs, ...researchLogs);
     }
 
     // Get Task logs
@@ -136,10 +142,18 @@ export class DBLogsService {
       },
       orderBy: {
         createdAt: 'desc'
-      }
+      },
+      take: Math.min((filter.offset ?? 0) + (filter.limit ?? 100), 1000)
     });
+    const results = await this.prisma.aiResult.findMany({
+      where: { customId: { in: logs.map(log => log.customId) } },
+      include: { sources: { orderBy: { ordinal: 'asc' } } },
+    });
+    const resultByCustomId = new Map(results.map(result => [result.customId, result]));
 
-    return logs.map(log => ({
+    return logs.map(log => {
+      const result = resultByCustomId.get(log.customId);
+      return {
       id: `openai-${log.id}`,
       type: 'openai' as const,
       timestamp: log.createdAt,
@@ -162,29 +176,84 @@ export class DBLogsService {
         status: 'sent'
       },
       response: {
-        data: log.responseData ? JSON.parse(log.responseData) : null,
-        timestamp: log.responseReceived,
-        status: log.responseReceived ? 'received' : 'pending',
+        data: result ? { result: result.result, sources: result.sources.map(source => source.url) } : null,
+        timestamp: result?.responseReceived ?? log.responseReceived,
+        status: result?.status.toLowerCase() ?? (log.responseReceived ? 'received' : 'pending'),
         error: log.errorMessage || null
       },
-      status: log.responseReceived ? 'completed' : 'pending',
+      status: result?.status.toLowerCase() ?? (log.responseReceived ? 'completed' : 'pending'),
       error: log.errorMessage || undefined
-    }));
+    };
+    });
+  }
+
+  private async getResearchLogs(filter: LogsFilter): Promise<DBLogEntry[]> {
+    const task: Prisma.TaskWhereInput = filter.userId
+      ? userResearchTasks(filter.userId)
+      : { runnerClassName: RESEARCH_EVALUATION_RUNNER, isDeleted: false };
+    const outcomes = await this.prisma.aiResult.findMany({
+      where: {
+        resultKind: { in: ['worth_restricted', 'worth_open'] },
+        task,
+        taskId: filter.taskId,
+        createdAt: { gte: filter.startDate, lte: filter.endDate },
+      },
+      include: {
+        task: { select: { runnerData: true } },
+        sources: { select: { url: true }, orderBy: { ordinal: 'asc' } },
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: Math.min((filter.offset ?? 0) + (filter.limit ?? 100), 1000),
+    });
+
+    return outcomes.map(outcome => {
+      // Research tasks serialize the participant ID as their first property.
+      const match = outcome.task?.runnerData?.match(/^\{"userId":(\d+),/);
+      const legacyDiscarded = outcome.status === 'REVIEW_REQUIRED';
+      const result = legacyDiscarded && outcome.result && typeof outcome.result === 'object' && !Array.isArray(outcome.result)
+        ? { ...outcome.result, disposition: 'DISCARDED' }
+        : outcome.result;
+      return {
+        id: 'research-result-' + outcome.id,
+        type: 'openai',
+        action: outcome.resultKind === 'worth_restricted' ? 'Restricted research assessment' : 'Open-web research assessment',
+        timestamp: outcome.createdAt,
+        userId: match ? Number(match[1]) : undefined,
+        taskId: outcome.taskId ?? undefined,
+        status: legacyDiscarded ? 'discarded' : outcome.status.toLowerCase(),
+        error: outcome.errorMessage ?? undefined,
+        details: {
+          runId: outcome.customId,
+          result,
+          sources: outcome.sources.map(source => source.url),
+        },
+      };
+    });
   }
 
   /**
    * Get Task execution logs
    */
   private async getTaskLogs(filter: LogsFilter): Promise<DBLogEntry[]> {
-    const where: any = {
-      isDeleted: false
-    };
+    const where: any = {};
+    const andConditions: any[] = [];
 
     if (filter.userId) {
-      // Find tasks that contain this userId in their runnerData
-      where.runnerData = {
-        contains: `"userId":${filter.userId}`
-      };
+      // Task runner data is stored as JSON text, so accept both compact and spaced encodings.
+      andConditions.push({
+        OR: [
+          {
+            runnerData: {
+              contains: `"userId":${filter.userId}`
+            }
+          },
+          {
+            runnerData: {
+              contains: `"userId": ${filter.userId}`
+            }
+          }
+        ]
+      });
     }
 
     if (filter.taskId) {
@@ -199,6 +268,10 @@ export class DBLogsService {
       if (filter.endDate) {
         where.createdAt.lte = filter.endDate;
       }
+    }
+
+    if (andConditions.length > 0) {
+      where.AND = andConditions;
     }
 
     const tasks = await this.prisma.task.findMany({
@@ -217,7 +290,8 @@ export class DBLogsService {
       },
       orderBy: {
         createdAt: 'desc'
-      }
+      },
+      take: Math.min((filter.offset ?? 0) + (filter.limit ?? 100), 1000)
     });
 
     return tasks.map(task => {
@@ -231,7 +305,7 @@ export class DBLogsService {
       };
 
       // Parse runner data to extract more details
-      if (task.runnerData) {
+      if (task.runnerData && task.runnerClassName !== SALARY_CALCULATOR_RUNNER) {
         try {
           const runnerData = JSON.parse(task.runnerData);
           details.runnerData = runnerData;
@@ -264,6 +338,7 @@ export class DBLogsService {
         action,
         details,
         status: task.status,
+        deleted: task.isDeleted,
         error: task.status === 'CANCELLED' ? 'Task was cancelled' : undefined
       };
     });
@@ -307,7 +382,8 @@ export class DBLogsService {
       },
       orderBy: {
         createdAt: 'desc'
-      }
+      },
+      take: Math.min((filter.offset ?? 0) + (filter.limit ?? 100), 1000)
     });
 
     return users.map(user => ({
@@ -368,7 +444,8 @@ export class DBLogsService {
       },
       orderBy: {
         createdAt: 'desc'
-      }
+      },
+      take: Math.min((filter.offset ?? 0) + (filter.limit ?? 100), 1000)
     });
 
     return sessions.map(session => ({
@@ -379,7 +456,6 @@ export class DBLogsService {
       action: 'Authentication Session',
       details: {
         id: session.id,
-        token: session.token.substring(0, 20) + '...', // Truncate token for security
         expiresAt: session.expiresAt,
         createdAt: session.createdAt,
         updatedAt: session.updatedAt,
@@ -401,7 +477,8 @@ export class DBLogsService {
   }> {
     const [openaiCount, taskCount, userCount, sessionCount] = await Promise.all([
       this.prisma.openAILog.count(),
-      this.prisma.task.count({ where: { isDeleted: false } }),
+      // Tasks are part of the historical audit trail, so count soft-deleted rows too.
+      this.prisma.task.count(),
       this.prisma.user.count(),
       this.prisma.session.count()
     ]);

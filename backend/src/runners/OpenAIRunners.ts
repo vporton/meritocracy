@@ -7,8 +7,9 @@ import { ResponseCreateParams, ResponseCreateParamsNonStreaming, ResponseTextCon
 import { ReasoningEffort } from 'openai/resources';
 import { BaseRunner, registerUtilityRunners } from './UtilityRunners.js';
 import { isConfigValueTrue } from '../services/utils.js';
-import { deleteTaskIfOrphaned } from '../utils/taskCleanup.js';
 import { extractVerifiedEmails } from '../services/userEmailUtils.js';
+import type { OpenAIFlexMode } from '../services/openai.js';
+import { aiResultKindForRunner, extractAiSources, getStoredAiResult, storeAiResult } from '../services/aiResults.js';
 
 // Constants
 const DEFAULT_MODEL = process.env.OPENAI_MODEL!;
@@ -18,7 +19,6 @@ const OVERRIDE_REASONING_EFFORT = process.env.OPENAI_OVERRIDE_REASONING_EFFORT ?
 const OVERRIDE_MAX_TOOL_CALLS = process.env.OPENAI_OVERRIDE_MAX_TOOL_CALLS ?
   parseInt(process.env.OPENAI_OVERRIDE_MAX_TOOL_CALLS) : undefined;
 const DEFAULT_TEMPERATURE = 0.2;
-const BAN_DURATION_YEARS = 1;
 const OPEN_AI_FAKE = isConfigValueTrue(process.env.OPEN_AI_FAKE);
 
 /**
@@ -35,7 +35,7 @@ function generateUserPrompt(userData: any): string {
   const accountInfo: string[] = [];
 
   // I provide full URLs for all accounts, not just account names, because
-  /// gpt-5-mini once said:
+  /// gpt-6-luna once said:
   // "Only a GitHub username (vporton) was provided. Without reviewing the user's profile, repositories, contributions, or any publication/affiliation information I cannot verify that they are an active scientist or FOSS developer. Please provide a profile link or additional details (repo list, affiliation, publications) so I can re-check."
 
   // Add ORCID if connected
@@ -135,6 +135,7 @@ interface OpenAIRequestResult {
 
 interface ScientistCheckResponse {
   isActiveScientistOrFOSSDev: boolean;
+  failureCategory: 'NONE' | 'NOT_ACTIVE_OR_WRITER' | 'CRACKPOT';
   why: string;
 }
 
@@ -172,6 +173,10 @@ interface TaskRunnerResult {
 export abstract class BaseOpenAIRunner extends BaseRunner {
   protected getModelOptions(): ResponseCreateParams | undefined {
     return undefined;
+  }
+
+  protected useBatchMode(): boolean {
+    return true;
   }
 
   protected useWebSearchTool(): boolean {
@@ -227,7 +232,9 @@ export abstract class BaseOpenAIRunner extends BaseRunner {
         where: { customId },
         data: {
           responseReceived: new Date(),
-          responseData: responseData ? JSON.stringify(responseData) : null,
+          // Full provider replies are deliberately not persisted.  The compact,
+          // validated result is stored in ai_results instead.
+          responseData: null,
           errorMessage: errorMessage || null
         }
       });
@@ -237,6 +244,16 @@ export abstract class BaseOpenAIRunner extends BaseRunner {
         error: error instanceof Error ? error.message : String(error)
       });
     }
+  }
+
+  protected async storeCanonicalResult(customId: string, result: object, sources: string[] = []): Promise<void> {
+    await storeAiResult(this.prisma, {
+      customId,
+      taskId: this.taskId,
+      resultKind: aiResultKindForRunner(this.constructor.name),
+      result,
+      sources,
+    });
   }
 
   /**
@@ -256,19 +273,20 @@ export abstract class BaseOpenAIRunner extends BaseRunner {
     options: ResponseCreateParams | undefined = {},
     taskId: number
   ): Promise<OpenAIRequestResult> {
-    const store = await createAIBatchStore(undefined, taskId);
+    const openAIFlexMode: OpenAIFlexMode | undefined = this.useBatchMode() ? undefined : 'nonbatch';
+    const store = await createAIBatchStore(undefined, taskId, openAIFlexMode);
     const storeId = store.getStoreId();
     await this.prisma.task.update({
       where: { id: taskId },
       data: { storeId }
     });
-    const runner = await createAIRunner(store);
+    const runner = await createAIRunner(store, openAIFlexMode);
 
     const requestBody = <ResponseCreateParamsNonStreaming | { max_tool_calls: number }>{
       instructions: prompt, // system/developer message.
       input: input, // user's message - use the prompt as input
       model: options?.model ?? DEFAULT_MODEL,
-      ...(/gpt-5-mini/.test(options?.model ?? DEFAULT_MODEL)
+      ...(/gpt-6-luna/.test(options?.model ?? DEFAULT_MODEL)
         ? {/* temperature not supported */ } : { temperature: options?.temperature ?? DEFAULT_TEMPERATURE }),
       // include: ['web_search_call.action.sources'], // TODO@P3: doesn't work due to https://github.com/openai/openai-node/issues/1645
       reasoning: NO_REASONING ? null : options?.reasoning === null ? null : {
@@ -376,7 +394,8 @@ export abstract class BaseOpenAIRunner extends BaseRunner {
     let fakeResponse: any = {};
 
     // TODO@P3: Seems out-of-place here.
-    const store = await createAIBatchStore(undefined, task.id);
+    const openAIFlexMode: OpenAIFlexMode | undefined = this.useBatchMode() ? undefined : 'nonbatch';
+    const store = await createAIBatchStore(undefined, task.id, openAIFlexMode);
     const storeId = store.getStoreId();
     await this.prisma.task.update({ // Replace this by one `.insert`.
       where: { id: task.id },
@@ -387,6 +406,7 @@ export abstract class BaseOpenAIRunner extends BaseRunner {
       case 'ScientistOnboardingRunner':
         fakeResponse = {
           isActiveScientistOrFOSSDev: true,
+          failureCategory: 'NONE',
           why: 'Fake mode: Always return true for onboarding'
         };
         break;
@@ -430,13 +450,12 @@ export abstract class BaseOpenAIRunner extends BaseRunner {
     //   }]
     // };
 
-    // Only store if we have a non-batch store (which has storeResponseByCustomId method)
-    if ('storeResponseByCustomId' in store) {
-      await (store as any).storeResponseByCustomId({
-        customId,
-        response: fakeResponse/*fakeOpenAIResponse*/ as any
-      });
-    }
+    await storeAiResult(this.prisma, {
+      customId,
+      taskId: task.id,
+      resultKind: aiResultKindForRunner(runnerName),
+      result: fakeResponse,
+    });
 
     // Update task with fake response
     await this.prisma.task.update({
@@ -564,7 +583,7 @@ abstract class RunnerWithRandomizedPrompt extends BaseOpenAIRunner {
 export class ScientistOnboardingRunner extends BaseOpenAIRunner {
   protected getModelOptions(): ResponseCreateParams | undefined { // https://github.com/openai/openai-node/issues/1572
     return {
-      model: 'gpt-5-mini', // Don't use gpt-5-nano: it tends to enter infinite loop with Web search.
+      model: 'gpt-6-luna', // Don't use gpt-5-nano: it tends to enter infinite loop with Web search.
       // temperature: 0.0, // Cursor says, it's unsupported.
       prompt_cache_key: 'scientist-onboarding',
       reasoning: {
@@ -589,14 +608,15 @@ export class ScientistOnboardingRunner extends BaseOpenAIRunner {
     await this.initiateOpenAIRequest(task, onboardingPrompt, userPrompt, scientistCheckSchema, this.getModelOptions());
   }
 
-  // Simplify this and similar functions.
-  protected async onOutput(customId: string, output: any): Promise<void> {
-    if (output.isActiveScientistOrFOSSDev) {
-      await TaskRunnerRegistry.completeTask(this.prisma, this.taskId, output);
-    } else {
-      await TaskRunnerRegistry.markTaskAsCancelled(this.prisma, this.taskId);
-    }
+  protected async onOutput(customId: string, output: ScientistCheckResponse): Promise<void> {
+    // Legacy web-only results may still arrive after an upgrade.
+    await this.storeCanonicalResult(customId, output);
+    await TaskRunnerRegistry.completeTask(this.prisma, this.taskId, {
+      disposition: 'NO_RECOMMENDATION',
+      reason: 'Legacy open-web onboarding result has no restricted baseline.'
+    });
   }
+
 }
 
 /**
@@ -638,6 +658,8 @@ export class WorthAssessmentRunner extends RunnerWithRandomizedPrompt {
       sources: sources
     };
 
+    await this.storeCanonicalResult(customId, output, sources);
+
     await TaskRunnerRegistry.completeTask(this.prisma, this.taskId, outputWithSources);
   }
 
@@ -650,22 +672,11 @@ export class WorthAssessmentRunner extends RunnerWithRandomizedPrompt {
       throw new Error('No storeId found for task');
     }
 
-    const store = await createAIBatchStore(task.storeId, this.taskId);
-    const outputter = await createAIOutputter(store);
-
     try {
-      const response = (await outputter.getOutput(customId))!;
-
-      // Persist the response in the mapping table for future lookups (e.g. Audit Logs)
-      try {
-        if ('storeResponseByCustomId' in store) {
-          await (store as any).storeResponseByCustomId({ customId, response });
-        }
-      } catch (storeError) {
-        this.log('error', `Failed to store response in mapping table`, { customId, error: String(storeError) });
-      }
-
-      return response;
+      const stored = await getStoredAiResult(this.prisma, customId);
+      if (stored) return stored;
+      const store = await createAIBatchStore(task.storeId, this.taskId);
+      return (await createAIOutputter(store)).getOutput(customId) ?? null;
     } catch (error) {
       this.log('error', 'Failed to get full OpenAI response', { customId, error });
       return null;
@@ -676,47 +687,7 @@ export class WorthAssessmentRunner extends RunnerWithRandomizedPrompt {
    * Extract sources from OpenAI response
    */
   private extractSourcesFromResponse(response: any): string[] {
-    if (!response || !response.output) {
-      return [];
-    }
-
-    const sources: string[] = [];
-
-    // Look through all output messages for web search results
-    for (const message of response.output) {
-      if (message && message.content) {
-        for (const content of message.content) {
-          if (content.type === 'text' && content.text) {
-            // Look for URLs in the text content
-            const urlMatches = content.text.match(/https?:\/\/[^\s\)]+/g);
-            if (urlMatches) {
-              sources.push(...urlMatches);
-            }
-          }
-
-          // Look for web search sources in the content
-          if (content.sources && Array.isArray(content.sources)) {
-            for (const source of content.sources) {
-              if (source.url) {
-                sources.push(source.url);
-              }
-            }
-          }
-        }
-      }
-
-      // Look for web search calls in the message
-      if (message.web_search_call && message.web_search_call.action && message.web_search_call.action.sources) {
-        for (const source of message.web_search_call.action.sources) {
-          if (source.url) {
-            sources.push(source.url);
-          }
-        }
-      }
-    }
-
-    // Remove duplicates
-    return [...new Set(sources)];
+    return extractAiSources(response);
   }
 }
 
@@ -733,6 +704,10 @@ export class RandomizePromptRunner extends BaseOpenAIRunner {
     };
   }
 
+  protected useBatchMode(): boolean {
+    return false;
+  }
+
   /**
    * Execute the prompt randomization task
    * @param task - The task containing the original prompt to randomize
@@ -747,6 +722,7 @@ export class RandomizePromptRunner extends BaseOpenAIRunner {
   }
 
   protected async onOutput(customId: string, output: any): Promise<void> {
+    await this.storeCanonicalResult(customId, output);
     await TaskRunnerRegistry.completeTask(this.prisma, this.taskId, output);
   }
 }
@@ -771,55 +747,6 @@ export class PromptInjectionRunner extends RunnerWithRandomizedPrompt {
    */
   protected getResponseSchema(): any {
     return promptInjectionSchema;
-  }
-
-  /**
-   * Handle the case when prompt injection is detected
-   * Bans the user and marks the task as CANCELLED
-   * @param task - The task to process
-   * @param reason - Reason for injection detection
-   */
-  private async handleInjectionDetected(task: TaskWithDependencies, reason: string): Promise<void> {
-    const userId = this.data.userId;
-    if (!userId) {
-      throw new TaskRunnerError('User ID is required for banning when injection is detected', task.id, this.constructor.name);
-    }
-
-    // Ban user for specified duration
-    const banUntil = new Date();
-    banUntil.setFullYear(banUntil.getFullYear() + BAN_DURATION_YEARS);
-
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: {
-        bannedTill: banUntil
-      }
-    });
-
-    // Mark task as CANCELLED (not COMPLETED) since injection was detected
-    await this.prisma.task.update({ // seems to have superfluous parameters.
-      where: { id: task.id },
-      data: {
-        status: 'CANCELLED',
-        runnerData: JSON.stringify({
-          ...this.data,
-          hasPromptInjectionOrPlagiarism: true,
-          why: reason,
-          bannedUntil: banUntil.toISOString(),
-          reason: 'Prompt injection detected - user banned',
-          cancelledAt: new Date().toISOString()
-        })
-      }
-    });
-
-    await deleteTaskIfOrphaned(this.prisma, task.id);
-
-    this.log('info', `🚫 Prompt injection detected - user banned and task cancelled`, {
-      taskId: task.id,
-      userId,
-      bannedUntil: banUntil.toISOString(),
-      reason
-    });
   }
 
   /**
@@ -901,13 +828,11 @@ export class PromptInjectionRunner extends RunnerWithRandomizedPrompt {
   }
 
   protected async onOutput(customId: string, output: any): Promise<void> {
-    if (output.hasPromptInjectionOrPlagiarism) {
-      // Get the task to pass to handleInjectionDetected
-      const task = await this.getTaskWithDependencies(this.taskId);
-      await this.handleInjectionDetected(task, output.why || 'Prompt injection detected');
-    } else {
-      await TaskRunnerRegistry.completeTask(this.prisma, this.taskId, output);
-    }
+    await this.storeCanonicalResult(customId, output);
+    await TaskRunnerRegistry.completeTask(this.prisma, this.taskId, {
+      disposition: output.hasPromptInjectionOrPlagiarism === true ? 'DISCARDED' : 'RECORDED',
+      reason: 'A source flag alone cannot establish participant attribution.'
+    });
   }
 }
 

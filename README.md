@@ -1,16 +1,16 @@
-# Meritocracy App
+# SciWard App
 
 **Don't forget to run `git config core.hooksPath git_hooks`, if you are a maintainer!**
 
 (For the most functioning version, you may see the `stable` branch.)
 
-"Meritocracy" (in full: "AI Internet-Meritocracy", or AIIM) is an app that gathers crypto donations and distributes them among scientists, free software developers, and science marketers/popularizers whose salaries are based on their impact in promoting science (especially under-represented areas and discoveries).
+SciWard is an app that gathers crypto donations and distributes them among scientists, free software developers, and science marketers/popularizers whose salaries are based on their impact in promoting science (especially under-represented areas and discoveries).
 
-See [the site](https://science-dao.org/meritocracy/) for more information.
+See [the site](https://science-dao.org/sciward/) for more information.
 
 The app decides how much to pay each employee (registered user) simply by asking an AI (not by, for example, quadratic voting of users).
 
-Actually, this "meritocracy" is quite capitalistic, as it hinted to me (the author of the app) that I am probably worth ~$1B/year.
+Actually, this "meritocracy" is quite capitalistic: it sometimes assigns very high salaries.
 
 It is a full-stack application built with Node.js, React, and Prisma ORM.
 
@@ -294,8 +294,9 @@ POST /api/users
 ### Environment Variables for Production
 - Update `DATABASE_URL` with production database
 - Set `NODE_ENV=production`
-- Update `FRONTEND_URL` with production frontend URL
-- Update `VITE_API_URL` with production API URL
+- Update `FRONTEND_URL` with `https://merit.science-dao.org` or `https://merit-staging.science-dao.org`
+- Update `API_URL` with `https://api.merit.science-dao.org` or `https://api.merit-staging.science-dao.org`
+- Update `VITE_FRONTEND_URL` and `VITE_API_URL` to match the HTTPS hosts used in production
 
 ## 🤝 Contributing
 
@@ -307,7 +308,9 @@ POST /api/users
 
 ## 📄 License
 
-This project is licensed under the MIT License - see the LICENSE file for details.
+This project is licensed under the GNU Affero General Public License v3.0 only;
+see [LICENSE.txt](LICENSE.txt). Historical Apache-2.0 and MIT texts retained
+from earlier repository releases are identified in [NOTICE](NOTICE).
 
 ## 🔍 Troubleshooting
 
@@ -318,10 +321,11 @@ This project is licensed under the MIT License - see the LICENSE file for detail
 - Ensure database server is running (for PostgreSQL/MySQL)
 - Check network connectivity and credentials
 
-**Port Conflicts:**
-- Backend default port: 3001
-- Frontend default port: 5173
-- Change ports in environment variables if needed
+**Host Configuration:**
+- Production frontend host: `https://merit.science-dao.org`
+- Production API host: `https://api.merit.science-dao.org`
+- Staging frontend host: `https://merit-staging.science-dao.org`
+- Staging API host: `https://api.merit-staging.science-dao.org`
 
 **Prisma Issues:**
 - Run `npx prisma generate` after schema changes

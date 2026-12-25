@@ -58,7 +58,7 @@ export const mezoTestnetChainConfig = {
     // fees,
 } as const;
 
-export const mezoTestnet = /*#__PURE__*/ defineChain({
+export const mezoTestnet: Chain = /*#__PURE__*/ defineChain({
     ...mezoTestnetChainConfig,
     id: 31611,
     name: 'Mezo Testnet',
@@ -82,7 +82,7 @@ export const mezoTestnet = /*#__PURE__*/ defineChain({
     testnet: true,
 });
 
-export const mezo = /*#__PURE__*/ defineChain({
+export const mezo: Chain = /*#__PURE__*/ defineChain({
     ...mezoChainConfig,
     id: 31612,
     name: 'Mezo',
@@ -194,7 +194,7 @@ export class MultiNetworkEthereumService {
                 chain: polygon,
                 rpcUrl: process.env.ETHEREUM_POLYGON_RPC_URL,
                 enabled: process.env.ETHEREUM_POLYGON_ENABLED === 'true',
-                nativeTokenSymbol: polygon.nativeCurrency.symbol,
+                nativeTokenSymbol: 'POL',
                 nativeTokenDecimals: polygon.nativeCurrency.decimals,
                 nativeTokenCoingeckoId: 'matic-network'
             },
@@ -325,7 +325,7 @@ export class MultiNetworkEthereumService {
             this.networks.set(networkConfig.name, networkClient);
             console.log(`✅ Initialized ${networkConfig.name} network client`);
         } catch (error) {
-            console.error(`❌ Failed to initialize ${networkConfig.name} network:`, error);
+            console.error(`<span aria-hidden="true">❌</span> Failed to initialize ${networkConfig.name} network:`, error);
         }
     }
 

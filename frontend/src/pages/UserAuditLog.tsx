@@ -1,10 +1,21 @@
+import { useSyncExternalStore } from 'react';
 import { useParams, Link, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Helmet } from 'react-helmet-async';
 import './UserAuditLog.css';
 import { markdownToHtml } from '../utils/markdown';
+
+function safeExternalUrl(value: string): string | null {
+    try {
+        const parsed = new URL(value);
+        return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : null;
+    } catch {
+        return null;
+    }
+}
 import Canonical from '../components/Canonical';
-import { User } from '../services/api';
+import { API_BASE_URL, User } from '../services/api';
+import { getFrontendOrigin } from '../config/origins';
 
 interface WorthValue {
     key: 'overall' | 'scientist' | 'fossDev' | 'scienceMarketer';
@@ -17,9 +28,13 @@ interface Assessment {
     text: string;
     sources: string[];
     timestamp: string;
+    modelVersion?: string;
     worthValues?: WorthValue[];
     isPending?: boolean;
     isError?: boolean;
+    isNoRecommendation?: boolean;
+    isApplied?: boolean;
+    isSample?: boolean;
 }
 
 interface AssessmentsResponse {
@@ -33,7 +48,16 @@ interface AssessmentsResponse {
 }
 
 export default function UserAuditLog() {
-    const { userId } = useParams<{ userId: string }>();
+    const frontendOrigin = getFrontendOrigin();
+    const { userId: routeUserId } = useParams<{ userId: string }>();
+    const hydrated = useSyncExternalStore(
+        () => () => undefined,
+        () => true,
+        () => false
+    );
+    // A generic audit-log document can be served for every dynamic user ID.
+    // Keep its first browser render identical, then resolve the real route.
+    const userId = hydrated ? routeUserId : undefined;
     const [searchParams] = useSearchParams();
     const pageParam = Number.parseInt(searchParams.get('page') || '1', 10);
     const page = Number.isFinite(pageParam) && pageParam > 0 ? pageParam : 1;
@@ -42,7 +66,7 @@ export default function UserAuditLog() {
         queryKey: ['user-assessments', userId, page],
         queryFn: async () => {
             const response = await fetch(
-                `${import.meta.env.VITE_API_URL || 'http://localhost:3001'}/api/ban-voting/${userId}/assessments?page=${page}&pageSize=3`
+                `${API_BASE_URL}/api/ban-voting/${userId}/assessments?page=${page}&pageSize=3`
             );
             if (!response.ok) {
                 throw new Error('Failed to fetch assessments');
@@ -56,7 +80,7 @@ export default function UserAuditLog() {
         queryKey: ['user-profile', userId],
         queryFn: async () => {
             const response = await fetch(
-                `${import.meta.env.VITE_API_URL || 'http://localhost:3001'}/api/users/${userId}`
+                `${API_BASE_URL}/api/users/${userId}`
             );
             if (!response.ok) {
                 throw new Error('Failed to fetch user profile');
@@ -71,7 +95,7 @@ export default function UserAuditLog() {
     const baseLogsPath = userId ? `/logs/${userId}` : '/logs';
     const pageToSearch = (targetPage: number) => (targetPage > 1 ? `?page=${targetPage}` : '');
 
-    const displayName = userProfile?.name?.trim() || (userId ? `User #${userId}` : 'Unknown user');
+    const displayName = userProfile?.name?.trim() || (userId ? `User #${userId}` : 'a selected user');
 
     const formatFraction = (value: number) =>
         Math.abs(value) < 0.0001 ? value.toExponential(4) : value.toLocaleString(undefined, { maximumSignificantDigits: 6 });
@@ -179,9 +203,10 @@ export default function UserAuditLog() {
     return (
         <div className="user-audit-log-page">
             <Helmet>
-                <title>{`Recommended Salary for "${displayName}"${page !== 1 ? ` (Archive page ${page})` : ""} - Meritocracy`}</title>
+                <title>{userId ? `Recommended Salary for "${displayName}"${page !== 1 ? ` (Archive page ${page})` : ""} - SciWard` : 'User Audit Logs - SciWard'}</title>
+                <meta name="description" content="Review the AI rationales and public sources behind SciWard recommended salaries." />
             </Helmet>
-            <Canonical baseUrl="https://merit.science-dao.org" />
+            <Canonical baseUrl={frontendOrigin} />
             <div className="container">
                 <header className="page-header">
                     <Link to="/ban-voting" className="back-link"><span data-nosnippet="data-nosnippet">← Back to Voting</span></Link>
@@ -202,7 +227,11 @@ export default function UserAuditLog() {
                 </header>
 
                 <div className="assessments-list">
-                    {isLoading ? (
+                    {!userId ? (
+                        <div className="empty-state">
+                            <p>Choose a user from Ban Voting to review their recommended-salary research, AI rationale, and public sources.</p>
+                        </div>
+                    ) : isLoading ? (
                         <div className="loading">Loading research history...</div>
                     ) : isError ? (
                         <div className="error-message">Failed to load research data.</div>
@@ -213,7 +242,11 @@ export default function UserAuditLog() {
                     ) : (
                         assessments.map((assessment, index) => {
                             const status = assessment.isPending ? 'pending' : assessment.isError ? 'error' : 'completed';
-                            const badgeLabel = assessment.isPending ? 'Pending AI Analysis' : assessment.isError ? 'Research Error' : 'Recommended Salary Assessment';
+                            const badgeLabel = assessment.isNoRecommendation ? 'No Recommendation' :
+                                assessment.isPending ? 'Pending AI Analysis' :
+                                assessment.isError ? 'Research Error' :
+                                assessment.isApplied ? 'Applied Recommendation' :
+                                assessment.isSample ? 'Assessment Sample' : 'Recommended Salary Assessment';
 
                             return (
                                 <section key={index} className={`assessment-card status-${status}`}>
@@ -225,6 +258,11 @@ export default function UserAuditLog() {
                                             {badgeLabel}
                                         </span>
                                     </div>
+                                    {assessment.modelVersion && (
+                                        <p className="model-version" data-nosnippet="data-nosnippet">
+                                            <strong>AI model/version:</strong> {assessment.modelVersion}
+                                        </p>
+                                    )}
                                     <div className="assessment-content">
                                         {assessment.worthValues && assessment.worthValues.length > 0 && (
                                             <section className="worth-section">
@@ -243,11 +281,15 @@ export default function UserAuditLog() {
                                             </section>
                                         )}
                                         <div className={`rationale-text ${status}`}>
-                                            <h3>Rationale</h3>
-                                            <div
-                                                className="markdown-content"
-                                                dangerouslySetInnerHTML={{ __html: markdownToHtml(assessment.text) }}
-                                            />
+                                            <h3>{assessment.isNoRecommendation ? 'Explanation' : 'Rationale'}</h3>
+                                            {assessment.isNoRecommendation ? (
+                                                <p>{assessment.text}</p>
+                                            ) : (
+                                                <div
+                                                    className="markdown-content"
+                                                    dangerouslySetInnerHTML={{ __html: markdownToHtml(assessment.text) }}
+                                                />
+                                            )}
                                         </div>
                                         {assessment.sources && assessment.sources.length > 0 && (
                                             <section className="sources-section">
@@ -256,9 +298,11 @@ export default function UserAuditLog() {
                                                     <ul>
                                                         {assessment.sources.map((source, sIndex) => (
                                                             <li key={sIndex}>
-                                                                <a href={source} target="_blank" rel="noopener noreferrer">
-                                                                    {source}
-                                                                </a>
+                                                        {safeExternalUrl(source) ? (
+                                                            <a href={safeExternalUrl(source)!} target="_blank" rel="noopener noreferrer">
+                                                                {source}
+                                                            </a>
+                                                        ) : source}
                                                             </li>
                                                         ))}
                                                     </ul>

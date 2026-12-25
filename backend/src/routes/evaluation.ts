@@ -1,74 +1,75 @@
 import express from 'express';
 import { UserEvaluationFlow } from '../services/UserEvaluationFlow.js';
-import { TaskExecutor } from '../services/TaskExecutor.js';
 import { TaskManager } from '../services/TaskManager.js';
 import { registerAllRunners } from '../runners/OpenAIRunners.js';
 import { requireAuth, requireAdditionalConnections } from '../middleware/auth.js';
+import { requireAdmin } from '../middleware/privilegedAuth.js';
+import { RESEARCH_EVALUATION_RUNNER } from '../services/research/evaluationJob.js';
 import { prisma } from '../lib/prisma.js';
 import { startApiSelfKeepAlive } from '../services/SelfPingKeepAlive.js';
 
 const router = express.Router();
-
-// Register TaskRunners
+const evaluations = new UserEvaluationFlow(prisma);
 registerAllRunners();
 
-/**
- * POST /api/evaluation/start
- * Start a user evaluation flow
- */
-router.post('/start', requireAuth, requireAdditionalConnections, async (req, res) => {
+router.get('/status', requireAuth, async (req, res) => {
   try {
-    const { userData } = req.body;
-    const userId = (req as any).userId; // Get from authenticated session
+    return res.json({ evaluation: await evaluations.getEvaluationResult((req as any).userId) });
+  } catch {
+    return res.status(500).json({ error: 'Failed to load the evaluation status' });
+  }
+});
 
-    if (!userData) {
-      return res.status(400).json({
-        error: 'User data is required'
-      });
+router.get(['/diagnostics', '/review'], requireAdmin, async (req, res) => {
+  const before = req.query.before === undefined ? undefined : Number(req.query.before);
+  if (before !== undefined && (!Number.isSafeInteger(before) || before <= 0)) {
+    return res.status(400).json({ error: 'Invalid evaluation cursor' });
+  }
+  try {
+    const tasks = await prisma.task.findMany({
+      where: {
+        runnerClassName: RESEARCH_EVALUATION_RUNNER, status: 'COMPLETED', isDeleted: false,
+        ...(before === undefined ? {} : { id: { lt: before } }),
+        OR: [
+          { runnerData: { contains: '"disposition":"NO_RECOMMENDATION"' } },
+          { runnerData: { contains: '"openDiscarded":true' } },
+          { runnerData: { contains: '"disposition":"REVIEW_REQUIRED"' } },
+          { runnerData: { contains: '"openReview":true' } },
+        ],
+      },
+      select: {
+        id: true, runnerData: true, completedAt: true,
+        aiResults: { include: { sources: { orderBy: { ordinal: 'asc' } } } },
+      },
+      orderBy: { id: 'desc' },
+      take: 25,
+    });
+    return res.json({
+      evaluations: tasks.map(({ runnerData, ...task }) => ({ ...task, evaluation: JSON.parse(runnerData ?? '{}') })),
+      nextBefore: tasks.length === 25 ? tasks[24].id : null,
+    });
+  } catch {
+    return res.status(500).json({ error: 'Failed to load evaluation diagnostics' });
+  }
+});
+
+router.post('/start', requireAuth, requireAdditionalConnections, async (req, res) => {
+  const userId = (req as any).userId;
+  try {
+    const user = await prisma.user.findFirst({ where: { id: userId, isDeleted: false }, select: { onboarded: true } });
+    if (!user) return res.status(404).json({ error: 'User not found' });
+    if (user.onboarded) return res.status(400).json({ error: 'User is already onboarded' });
+
+    const taskId = await evaluations.createEvaluationFlow(userId);
+    const evaluation = await evaluations.getEvaluationResult(userId);
+    if (evaluation?.status === 'NOT_STARTED' || evaluation?.status === 'INITIATED') {
+      const stopKeepAlive = startApiSelfKeepAlive('user onboarding evaluation');
+      void new TaskManager(prisma).runAllPendingTasks(taskId).finally(stopKeepAlive);
     }
-    if (userData.onboarded) {
-      return res.status(400).json({
-        error: 'User is already onboarded'
-      });
-    }
-
-    // Onboarding evaluation can run longer than normal HTTP idle limits on Fly.io.
-    const stopKeepAlive = startApiSelfKeepAlive('user onboarding evaluation');
-
-    try {
-      // Create the evaluation flow service
-      const evaluationFlow = new UserEvaluationFlow(prisma);
-
-      // Create the evaluation flow
-      const _rootTaskId = await evaluationFlow.createOnboardingFlow({
-        userId,
-        userData
-      });
-
-      await prisma.user.update({
-        where: { id: userId },
-        data: { onboarded: true }
-      });
-
-      const taskManager = new TaskManager(prisma);
-      const success = await taskManager.runAllPendingTasks();
-
-      return res.json({
-        success: true,
-        message: 'Evaluation flow started',
-        userId,
-        executed: success
-      });
-    } finally {
-      stopKeepAlive();
-    }
-
+    return res.status(202).json({ success: true, userId, evaluation });
   } catch (error) {
     console.error('Error starting evaluation:', error);
-    return res.status(500).json({
-      error: 'Failed to start evaluation',
-      message: error instanceof Error ? error.message : 'Unknown error'
-    });
+    return res.status(500).json({ error: 'Failed to start evaluation' });
   }
 });
 

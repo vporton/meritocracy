@@ -4,6 +4,9 @@ import { useAuth } from '../contexts/AuthContext';
 import { worldGdpApi } from '../services/api';
 import { Helmet } from 'react-helmet-async';
 import Canonical from '../components/Canonical';
+import { API_BASE_URL } from '../services/api';
+import { getFrontendOrigin } from '../config/origins';
+import { formatGdpSharePercentage } from '../utils/gdp';
 import './BanVoting.css';
 
 interface AIResponse {
@@ -43,6 +46,7 @@ interface VoteResponse {
 }
 
 export default function BanVoting() {
+    const frontendOrigin = getFrontendOrigin();
     const { user: authUser } = useAuth();
     const queryClient = useQueryClient();
     const [selectedUser, setSelectedUser] = useState<User | null>(null);
@@ -52,12 +56,17 @@ export default function BanVoting() {
     const [copiedAddress, setCopiedAddress] = useState<string | null>(null);
 
     const isKycApproved = authUser?.kycVotingStatus === 'APPROVED';
+    const voteDisabledReason = !authUser
+        ? 'Log in required'
+        : !isKycApproved
+            ? 'Voting KYC required'
+            : null;
 
     // Fetch evaluated users and their vote stats
     const { data: users, isLoading, isError } = useQuery<User[]>({
         queryKey: ['ban-voting-users'],
         queryFn: async () => {
-            const response = await fetch(`${import.meta.env.VITE_API_URL || 'http://localhost:3001'}/api/ban-voting`, {
+            const response = await fetch(`${API_BASE_URL}/api/ban-voting`, {
                 headers: {
                     'Authorization': `Bearer ${localStorage.getItem('authToken')}`
                 }
@@ -83,7 +92,7 @@ export default function BanVoting() {
     // Submit vote mutation
     const voteMutation = useMutation({
         mutationFn: async ({ targetUserId, message }: { targetUserId: number, message: string }) => {
-            const response = await fetch(`${import.meta.env.VITE_API_URL || 'http://localhost:3001'}/api/ban-voting/vote`, {
+            const response = await fetch(`${API_BASE_URL}/api/ban-voting/vote`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -146,21 +155,56 @@ export default function BanVoting() {
     return (
     <div className="ban-voting-page">
       <Helmet>
-        <title>Ban Voting · Meritocracy Platform</title>
+        <title>Ban Voting – Report Prompt Injection &amp; Plagiarism | SciWard</title>
         <meta
           name="description"
-          content="Participate in Meritocracy's ban voting to flag or reverse bans on accounts suspected of prompt injection or severe plagiarism."
+          content="Vote to ban SciWard users caught using prompt injection or severe plagiarism. Weekly reset, transparent audit logs and a human-governance defense panel."
         />
       </Helmet>
-      <Canonical baseUrl="https://merit.science-dao.org" />
+      <Canonical baseUrl={frontendOrigin} />
       <div className="container">
                 <header className="page-header">
                     <h1>Ban Voting System</h1>
                     <p className="subtitle">Vote to ban users who do <em>prompt injection</em> or <em>severe plagiarism</em>. Weekly reset.</p>
+                    <div className="ban-voting-introduction">
+                        <p>Ban voting is a community safeguard for evaluated SciWard accounts. Any logged-in user with approved Voting KYC can cast one vote for a given account in a weekly voting period; voters should review the public profiles, audit logs, and supporting links before acting. A ban takes effect when it reaches the larger of 12 votes or 1% of currently approved Voting KYC users. The first ban vote opens the case and immediately places that account’s payout on hold, so the rest of the community’s payouts can continue while the evidence is considered. If the threshold is not reached, the week’s vote count resets at Monday 00:00 and a new case must be opened in the new week. A banned user can present evidence to the Defense Panel and seek an unban vote; unbanning requires the larger of 16 votes or 1% of approved Voting KYC users. Use the links on each account to inspect the available evidence, and include confirming links when you open a case.</p>
+                    </div>
                     <p className="subtitle plan-link-row">
                         <a href="/ban-voting/timing-plan">View payout and ban/unban timing plan</a>
                     </p>
+                    <p className="subtitle defense-panel-link-row">
+                        <a href="/defense-panel">
+                            Open the Human-Governance Defense Panel
+                        </a>
+                    </p>
                 </header>
+
+                <section className="ban-voting-explainer" aria-label="Ban voting guide">
+                    <section>
+                        <h2>How Ban Voting Works</h2>
+                        <p>Open a case with a reason and evidence, then other eligible voters can join it once that week. Each voter may vote once per target per week. Reaching the ban quorum applies a one-year ban; the weekly count starts over every Monday at 00:00.</p>
+                    </section>
+                    <section>
+                        <h2>What Counts as Prompt Injection or Severe Plagiarism?</h2>
+                        <p>Report deliberate attempts to manipulate or override an AI reviewer, including hidden or encoded instructions, and substantial copying presented as the account holder’s own work. Disagreement with an evaluation or a minor citation issue is not, by itself, grounds for a ban. Link to the specific public evidence.</p>
+                    </section>
+                    <section>
+                        <h2>Users Currently Eligible for a Ban Vote</h2>
+                        <p>The cards below list evaluated or onboarded accounts that can be reviewed in the current voting period, including accounts visible for an unban decision. A target’s vote total is only for the current week.</p>
+                    </section>
+                    <section>
+                        <h2>Defense Panel and Appeals</h2>
+                        <p>The Human-Governance Defense Panel can prepare an advisory scan of public evidence; it cannot ban an account or change a vote. A person contesting a ban should submit relevant public evidence there and ask approved voters to consider an unban vote. An unban removes the payment hold and schedules compensation.</p>
+                    </section>
+                    <section className="ban-voting-faq">
+                        <h2>FAQ</h2>
+                        <dl>
+                            <div><dt>Who can vote?</dt><dd>Logged-in users with approved Voting KYC.</dd></div>
+                            <div><dt>Why is a payout held?</dt><dd>A hold begins when the first ban vote opens a case, pending the vote’s result.</dd></div>
+                            <div><dt>Where can I inspect the evidence?</dt><dd>Use each card’s Audit Logs and Defense Panel links.</dd></div>
+                        </dl>
+                    </section>
+                </section>
 
                 {!isKycApproved && authUser && (
                     <div className="kyc-warning-banner">
@@ -171,7 +215,8 @@ export default function BanVoting() {
 
                 {!authUser && (
                     <div className="kyc-warning-banner">
-                        <p>Please <a href="/connect">log in</a> to participate in ban voting.</p>
+                        <p>Log in to participate in ban voting.</p>
+                        <a className="login-to-vote-button" href="/connect">Log in to vote</a>
                     </div>
                 )}
 
@@ -194,8 +239,8 @@ export default function BanVoting() {
                                         <span className="stat">
                                             <span className="label">Recommended (yearly) Salary:</span>
                                             <span className="value">
-                                                {user.shareInGDP
-                                                    ? `${(user.shareInGDP * 100).toExponential(4)}%${worldGdp ? ` ($${(user.shareInGDP * worldGdp).toLocaleString()})` : ''}`
+                                                {user.shareInGDP !== null
+                                                    ? `${formatGdpSharePercentage(user.shareInGDP)}${worldGdp ? ` ($${(user.shareInGDP * worldGdp).toLocaleString()})` : ''}`
                                                     : 'N/A'
                                                 }
                                             </span>
@@ -285,6 +330,10 @@ export default function BanVoting() {
                                                 </button>
                                             </div>
                                         )}
+                                        <a href={`/defense-panel?userId=${encodeURIComponent(String(user.id))}`} className="profile-link defense-panel" title="Open Defense Panel for this user">
+                                            <span className="profile-icon">🛡️</span>
+                                            Defense Panel
+                                        </a>
                                         <a href={`/logs/${user.id}`} target="_blank" rel="noopener noreferrer" className="profile-link audit-logs" title="Audit Logs">
                                             <span className="profile-icon">📋</span>
                                             Audit Logs
@@ -292,12 +341,12 @@ export default function BanVoting() {
                                     </div>
                                 </div>
                                 <button
-                                    className={`vote-button ${!isKycApproved ? 'disabled' : ''}`}
+                                    className={`vote-button ${voteDisabledReason ? 'disabled' : ''}`}
                                     onClick={() => handleVoteClick(user)}
-                                    disabled={!isKycApproved}
-                                    title={!isKycApproved ? 'KYC Level 1 required' : ''}
+                                    disabled={Boolean(voteDisabledReason)}
+                                    title={voteDisabledReason ?? ''}
                                 >
-                                    {user.voteCount === 0 ? 'Start Ban Vote' : 'Join Ban Vote'}
+                                    {voteDisabledReason ?? (user.voteCount === 0 ? 'Start Ban Vote' : 'Join Ban Vote')}
                                 </button>
                             </div>
                         ))

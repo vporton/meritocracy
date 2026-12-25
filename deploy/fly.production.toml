@@ -2,18 +2,19 @@
 
 app = 'meritocracy'
 primary_region = 'iad'
+# swap_size_mb = 512  # Machines with swap are not eligible to suspend
 
 [deploy]
 # TODO@P3 Having more than one machine would lead to duplicate cron tasks executing
 # and to keep-alive ping going to a wrong machine.
 # As a temporary solution, I remove the duplicators and leave just one machine deployed.
-strategy = "rolling" # "bluegreen" # TODO@P3: Neither makes zero downtime :-(
+strategy = "bluegreen"
 max_unavailable = 1
 
 [build]
 
 [env]
-API_URL = 'https://merit.science-dao.org:445'
+API_URL = 'https://api.merit.science-dao.org'
 BITBUCKET_CLIENT_ID = 'PFdcCeTaGXXY723bfBuTe3deVJDstaf2'
 BITCOIN_ENABLED = 'true'
 ENABLE_BCH = 'true'
@@ -46,9 +47,9 @@ INSTALLATION_UID = 'be98a57d-2dd6-4088-9b85-b232fd4bdb65'
 # MEZO_TESTNET_RPC_URL = 'https://rpc.test.mezo.org'
 NODE_ENV = 'production'
 OPENAI_FLEX_MODE = 'nonbatch'
-OPENAI_MODEL = 'gpt-5-mini'
+OPENAI_MODEL = 'gpt-6-luna'
 OPENAI_NO_REASONING = 'yes'
-OPENAI_OVERRIDE_MAX_TOOL_CALLS = '6'
+OPENAI_OVERRIDE_MAX_TOOL_CALLS = '16'
 OPENAI_OVERRIDE_REASONING_EFFORT = 'medium'
 OPEN_AI_FAKE = 'false'
 ORCID_CLIENT_ID = 'APP-CNFU262DB2VL0XQ3'
@@ -56,6 +57,9 @@ ORCID_DOMAIN = 'orcid.org'
 POLKADOT_ENABLED = 'true'
 POLKADOT_RPC_URL = 'https://rpc.polkadot.io'
 PORT = '3001'
+SALARY_CALCULATOR_REQUIRE_PAYMENT = 'true'
+X_CONSUMER_KEY = 'UeC6xGBe7pMCJWEKURNAulXue'
+X_OAUTH2_CLIENT_ID='OVVhemRJVVU3dkNyamFlM2JpTzE6MTpjaQ'
 SKIP_KYC = 'false'
 SMTP_HOST = 'smtp-relay.brevo.com'
 SMTP_PORT = '587'
@@ -67,10 +71,19 @@ SOLANA_RPC_URL = 'https://api.mainnet-beta.solana.com'
 STELLAR_ENABLED = 'true'
 STELLAR_HORIZON_URL = 'https://horizon.stellar.org'
 STELLAR_NETWORK_PASSPHRASE = 'Public Global Stellar Network ; September 2015'
+ICP_CKBTC_LEDGER_CANISTER_ID = 'mxzaz-hqaaa-aaaar-qaada-cai'
+ICP_CKETH_LEDGER_CANISTER_ID = 'ss2fx-dyaaa-aaaar-qacoq-cai'
+ICP_CKETH_HELPER_CONTRACT_ADDRESS = '0x6abDA0438307733FC299e9C229FD3cc074bD8cC0'
+ICP_CKUSDT_LEDGER_CANISTER_ID = 'cngnf-vqaaa-aaaar-qag4q-cai'
+ICP_CKUSDT_ERC20_CONTRACT_ADDRESS = ''
+ICP_CKUSDC_LEDGER_CANISTER_ID = 'xevnm-gaaaa-aaaar-qafnq-cai'
+ICP_CKUSDC_ERC20_CONTRACT_ADDRESS = ''
+ICP_CKEURC_LEDGER_CANISTER_ID = 'pe5t5-diaaa-aaaar-qahwa-cai'
+ICP_CKEURC_ERC20_CONTRACT_ADDRESS = ''
 
 [[services]]
-protocol = ''
-internal_port = 4173
+protocol = 'tcp'
+internal_port = 3001
 auto_stop_machines = 'suspend'
 auto_start_machines = true
 min_machines_running = 0
@@ -90,25 +103,7 @@ interval = '2s'
 timeout = '2s'
 grace_period = '60s'
 
-[[services]]
-protocol = ''
-internal_port = 3001
-auto_stop_machines = 'suspend'
-auto_start_machines = true
-min_machines_running = 0
-processes = ['app']
-
-[[services.ports]]
-port = 445
-handlers = ['tls', 'http']
-
-[[services.tcp_checks]]
-interval = '2s'
-timeout = '2s'
-grace_period = '60s'
-
 [[vm]]
-memory = '512mb'
+# memory = '512mb'  # not enough
+memory = '1024mb'  # <=2GB to be eligible for suspend
 cpus = 1
-memory_mb = 512
-swap_size_mb = 512

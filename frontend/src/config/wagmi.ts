@@ -1,17 +1,3 @@
-import { http, createConfig } from 'wagmi';
-import { mainnet, sepolia } from 'wagmi/chains';
-import { injected, walletConnect } from 'wagmi/connectors';
-
-const projectId = import.meta.env.VITE_WALLETCONNECT_PROJECT_ID;
-
-export const config = createConfig({
-  chains: [mainnet, sepolia],
-  connectors: [
-    injected(),
-    ...(projectId ? [walletConnect({ projectId })] : [])
-  ],
-  transports: {
-    [mainnet.id]: http(),
-    [sepolia.id]: http(),
-  },
-});
+// Legacy browser wallet integration was retired during M1 dependency cleanup.
+// Manual address entry remains available; ICP-native flows replace funding later.
+export const hasReownWalletModal = false;

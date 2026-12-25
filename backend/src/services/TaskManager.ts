@@ -1,6 +1,8 @@
 import { PrismaClient, Task, TaskDependency } from '@prisma/client';
 import { TaskStatus, TaskRunnerRegistry } from '../types/task.js';
 import { TaskExecutor } from './TaskExecutor.js';
+import { RESEARCH_EVALUATION_RUNNER, ResearchEvaluationJob } from './research/evaluationJob.js';
+import { startApiSelfKeepAlive } from './SelfPingKeepAlive.js';
 import { deleteTaskIfOrphaned } from '../utils/taskCleanup.js';
 
 export class TaskManager {
@@ -8,6 +10,31 @@ export class TaskManager {
 
   constructor(prisma: PrismaClient) {
     this.prisma = prisma;
+  }
+
+  /** Resume a queued or interrupted assessment without requiring another user request. */
+  async recoverResearchEvaluation(): Promise<boolean> {
+    const now = new Date();
+    const task = await this.prisma.task.findFirst({
+      where: {
+        runnerClassName: RESEARCH_EVALUATION_RUNNER,
+        isDeleted: false,
+        OR: [
+          { status: TaskStatus.NOT_STARTED, createdAt: { lte: new Date(now.getTime() - 60_000) } },
+          { status: TaskStatus.INITIATED, lockTime: { lte: now } },
+        ],
+      },
+      orderBy: { id: 'asc' },
+      select: { id: true },
+    });
+    if (!task) return false;
+
+    const stopKeepAlive = startApiSelfKeepAlive('research evaluation recovery');
+    try {
+      return (await this.runAllPendingTasks(task.id)).executed > 0;
+    } finally {
+      stopKeepAlive();
+    }
   }
 
   /**
@@ -38,12 +65,14 @@ export class TaskManager {
       }
 
       // Check if all dependencies are completed
-      const incompleteDependencies = task.dependencies.filter(
-        (dep) => dep.dependency.status !== TaskStatus.COMPLETED
-      );
+      const incompleteIds: number[] = [];
+      for (const dep of task.dependencies) {
+        if (dep.dependency.status !== TaskStatus.COMPLETED) {
+          incompleteIds.push(dep.dependency.id);
+        }
+      }
 
-      if (incompleteDependencies.length > 0) {
-        const incompleteIds = incompleteDependencies.map(dep => dep.dependency.id);
+      if (incompleteIds.length > 0) {
         console.log(`Task ${taskId} cannot be run - dependencies not completed: ${incompleteIds.join(', ')}`);
         return false;
       }
@@ -69,7 +98,7 @@ export class TaskManager {
       const success = await TaskRunnerRegistry.runByTaskId(this.prisma, taskId);
       return success; // What does the return value of this function mean?
     } catch (error) {
-      console.error(`❌ Error running task ${taskId}:`, error);
+      console.error(`<span aria-hidden="true">❌</span> Error running task ${taskId}:`, error);
 
       TaskRunnerRegistry.markTaskAsCancelled(this.prisma, taskId);
 
@@ -85,7 +114,7 @@ export class TaskManager {
    *     - If the status is INITIATED, check task output
    * @returns Promise<{ executed: number, failed: number, skipped: number }> - Summary of execution results
    */
-  async runAllPendingTasks(): Promise<{ executed: number; failed: number; skipped: number }> {
+  async runAllPendingTasks(taskId?: number): Promise<{ executed: number; failed: number; skipped: number }> {
     try {
       let executed = 0;
       let failed = 0;
@@ -103,6 +132,7 @@ export class TaskManager {
               in: [TaskStatus.NOT_STARTED, TaskStatus.INITIATED]
             },
             isDeleted: false,
+            ...(taskId === undefined ? {} : { id: taskId }),
             dependencies: {
               every: {
                 dependency: {
@@ -134,6 +164,22 @@ export class TaskManager {
         // Process all tasks in the current batch
         for (const task of runnableTasks) {
           console.log(`Processing task ${task.id} (status: ${task.status})...`);
+
+          if (task.runnerClassName === RESEARCH_EVALUATION_RUNNER) {
+            try {
+              if (await new ResearchEvaluationJob(this.prisma).execute(task)) {
+                executed++;
+                statusChanged = true;
+              } else {
+                skipped++;
+              }
+            } catch {
+              // The lease expires if a worker dies or cannot persist its outcome.
+              failed++;
+              console.error('Research evaluation worker could not finish task', task.id);
+            }
+            continue;
+          }
 
           let taskStatusChanged = false;
 
@@ -174,7 +220,6 @@ export class TaskManager {
             taskStatusChanged ||= executedNonBatch;
 
             if (executedNonBatch) {
-              executed++; // TODO@P3: Seems to calculate wrongly.
               console.log(`Task ${task.id} output checked and completed`);
             } else {
               // Check if task was cancelled or failed during output checking
@@ -202,7 +247,7 @@ export class TaskManager {
       return { executed, failed, skipped };
 
     } catch (error) {
-      console.error('❌ Error running all pending tasks:', error);
+      console.error('<span aria-hidden="true">❌</span> Error running all pending tasks:', error);
       return { executed: 0, failed: 0, skipped: 0 };
     }
   }
@@ -316,7 +361,7 @@ export class TaskManager {
       }
 
     } catch (error) {
-      console.error(`❌ Error checking task output for task ${taskId}:`, error);
+      console.error(`<span aria-hidden="true">❌</span> Error checking task output for task ${taskId}:`, error);
 
       // Mark task as cancelled due to error
       try {
@@ -396,7 +441,7 @@ export class TaskManager {
       return deleteResult.count;
 
     } catch (error) {
-      console.error('❌ Error deleting orphaned dependencies:', error);
+      console.error('<span aria-hidden="true">❌</span> Error deleting orphaned dependencies:', error);
       return 0;
     }
   }

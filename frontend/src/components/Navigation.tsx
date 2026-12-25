@@ -17,8 +17,18 @@ function Navigation() {
   }
 
   return (
-    <nav className="nav">
+    <nav className="nav" aria-label="Main">
       <div className="nav-header">
+        <Link to="/" className="nav-brand" aria-label="SciWard home" onClick={closeMenu}>
+          <img
+            src="/ward.png"
+            className="nav-logo"
+            width="44"
+            height="44"
+            alt=""
+          />
+          <span className="nav-brand-name">SciWard</span>
+        </Link>
         <button className="nav-toggle" onClick={toggleMenu} aria-label="Toggle navigation">
           ☰
         </button>
@@ -29,6 +39,7 @@ function Navigation() {
           <Link
             to="/"
             className={`nav-link ${isActive('/') ? 'active' : ''}`}
+            aria-current={`${isActive('/') ? 'page' : 'false'}`}
             onClick={closeMenu}
           >
             Home
@@ -36,13 +47,15 @@ function Navigation() {
           <Link
             to="/logs"
             className={`nav-link ${isActive('/logs') ? 'active' : ''}`}
+            aria-current={`${isActive('/logs') ? 'page' : 'false'}`}
             onClick={closeMenu}
           >
-            Logs
+            Audit Logs
           </Link>
           <Link
             to="/treasury"
             className={`nav-link ${isActive('/treasury') ? 'active' : ''}`}
+            aria-current={`${isActive('/treasury') ? 'page' : 'false'}`}
             onClick={closeMenu}
           >
             Treasury
@@ -50,6 +63,7 @@ function Navigation() {
           <Link
             to="/ban-voting"
             className={`nav-link ${isActive('/ban-voting') ? 'active' : ''}`}
+            aria-current={`${isActive('/ban-voting') ? 'page' : 'false'}`}
             onClick={closeMenu}
           >
             Ban Voting
@@ -59,7 +73,7 @@ function Navigation() {
             className='nav-link'
             onClick={closeMenu}
           >
-            Site
+            Science DAO
           </Link>
           <Link
             to="https://science-dao.org/donation/"
@@ -90,9 +104,10 @@ function Navigation() {
               <Link
                 to="/connect"
                 className={`nav-link ${isActive('/connect') ? 'active' : ''}`}
+                aria-current={`${isActive('/connect') ? 'page' : 'false'}`}
                 onClick={closeMenu}
               >
-                Connect
+                Connect Accounts
               </Link>
               {isAuthenticated && (
                 <button

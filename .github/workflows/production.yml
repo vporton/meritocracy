@@ -64,6 +64,7 @@ jobs:
       - name: Deploy to production
         env:
           FLY_API_TOKEN: ${{ secrets.PRODUCTION_DEPLOY_TOKEN }}
+          VITE_GA4_MEASUREMENT_ID: ${{ vars.VITE_GA4_MEASUREMENT_ID || 'G-2NJEW3G6N5' }}
         run: |
           ./deploy/deploy-production.sh
           # Make sure machines are started and `npm start` is run:
@@ -71,4 +72,4 @@ jobs:
           #MY_MACHINE_IDS="$(flyctl m list -a meritocracy --json | jq -r '.[].id')" && \
           #  flyctl m start $MY_MACHINE_IDS -a meritocracy
           # The following starts just one machine (we currently have one).
-          curl -o/dev/null https://merit.science-dao.org:445  # Activate the machine.
+          curl -o/dev/null https://api.merit.science-dao.org  # Activate the machine.

@@ -1,4 +1,5 @@
 import nodemailer from 'nodemailer';
+import type { Transporter } from 'nodemailer';
 import { prisma } from '../lib/prisma.js';
 import crypto from 'crypto';
 import { getVerifiedEmailAddresses, normalizeEmail, syncPrimaryEmail } from './userEmailUtils.js';
@@ -7,6 +8,7 @@ interface EmailConfig {
   host: string;
   port: number;
   secure: boolean;
+  senderEmail: string;
   auth: {
     user: string;
     pass: string;
@@ -14,7 +16,7 @@ interface EmailConfig {
 }
 
 class EmailService {
-  private transporter: nodemailer.Transporter | null = null;
+  private transporter: Transporter | null = null;
   private config: EmailConfig | null = null;
 
   constructor() {
@@ -27,7 +29,11 @@ class EmailService {
     const emailConfig = {
       host: process.env.SMTP_HOST || 'localhost',
       port: parseInt(process.env.SMTP_PORT || '25'),
+      connectionTimeout: 10_000,
+      greetingTimeout: 10_000,
+      socketTimeout: 20_000,
       secure: process.env.SMTP_SECURE === 'true',
+      senderEmail: process.env.SMTP_SENDER_EMAIL || process.env.SMTP_USER || 'no-reply@localhost',
       auth: {
         user: process.env.SMTP_USER || '',
         pass: process.env.SMTP_PASS || ''
@@ -67,6 +73,87 @@ class EmailService {
     }
   }
 
+  async sendSalaryCalculatorEmail(recipient: string, subject: string, text: string): Promise<void> {
+    if (!this.transporter || !this.config) {
+      throw Object.assign(new Error('SMTP unavailable'), { code: 'SMTP_UNAVAILABLE' });
+    }
+    await this.transporter.sendMail({
+      from: { name: 'SciWard', address: this.config.senderEmail },
+      to: { name: '', address: recipient },
+      subject,
+      text,
+      disableFileAccess: true,
+      disableUrlAccess: true,
+    });
+  }
+
+  async sendEvaluationStatusChangeEmail(
+    userId: number,
+    recipientName: string | null | undefined,
+    previousStatus: string,
+    nextStatus: string
+  ): Promise<boolean> {
+    if (!this.transporter) {
+      console.error('Email service not configured - cannot send evaluation status change email');
+      return false;
+    }
+
+    try {
+      const recipientEmails = await getVerifiedEmailAddresses(prisma, userId);
+      if (recipientEmails.length === 0) {
+        console.log(`No verified email addresses found for user ${userId}; skipping evaluation status notification`);
+        return false;
+      }
+
+      const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
+      const senderEmail = process.env.SMTP_SENDER_EMAIL || this.config?.auth.user || `no-reply@${new URL(frontendUrl).hostname}`;
+      const subject = `Your SciWard evaluation status changed to ${this.formatEvaluationStatusLabel(nextStatus)}`;
+      const safeRecipientName = this.escapeHtml(recipientName || 'there');
+      const previousLabel = this.formatEvaluationStatusLabel(previousStatus);
+      const nextLabel = this.formatEvaluationStatusLabel(nextStatus);
+      const text = `
+Dear ${recipientName || 'there'},
+
+Your SciWard evaluation status changed from ${previousLabel} to ${nextLabel}.
+
+If you think this is wrong, you can revisit your connected accounts and try again when re-evaluation is available.
+
+— SciWard Platform
+      `.trim();
+      const html = `
+        <div style="font-family: Arial, sans-serif; max-width: 640px; margin: 0 auto; color: #111;">
+          <h2 style="color: #1f2937;">SciWard evaluation update</h2>
+          <p>Dear ${safeRecipientName},</p>
+          <p>Your SciWard evaluation status changed from <strong>${this.escapeHtml(previousLabel)}</strong> to <strong>${this.escapeHtml(nextLabel)}</strong>.</p>
+          <p>If you think this is wrong, review your connected accounts and try again when re-evaluation is available.</p>
+          <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 24px 0;">
+          <p style="font-size: 12px; color: #6b7280;">SciWard Platform</p>
+        </div>
+      `;
+
+      let sentAny = false;
+      for (const recipientEmail of recipientEmails) {
+        try {
+          await this.transporter.sendMail({
+            from: `"SciWard Platform" <${senderEmail}>`,
+            to: recipientEmail,
+            subject,
+            html,
+            text
+          });
+          sentAny = true;
+        } catch (error) {
+          console.error(`Failed to send evaluation status email to user ${userId} at ${recipientEmail}`, error);
+        }
+      }
+
+      return sentAny;
+    } catch (error) {
+      console.error('Failed to send evaluation status change email:', error);
+      return false;
+    }
+  }
+
   async sendVerificationEmail(email: string, verificationToken: string, userId: number): Promise<boolean> {
     if (!this.transporter) {
       console.error('Email service not configured - cannot send verification email');
@@ -77,17 +164,15 @@ class EmailService {
       const normalizedEmail = normalizeEmail(email);
       const verificationUrl = `${process.env.FRONTEND_URL}/verify-email?token=${verificationToken}`;
 
-      // Use a proper sender address - in development mode, use a default one
-      // If the user doesn't contain a domain (no @ symbol), use localhost domain
-      const senderEmail = process.env.SMTP_SENDER_EMAIL || this.config!.auth.user; // TODO@P3: Move to `this.config`.
+      const senderEmail = this.config?.senderEmail ?? this.config?.auth.user ?? 'no-reply@localhost';
 
-        const mailOptions = {
-        from: `"Meritocracy Platform" <${senderEmail}>`,
+      const mailOptions = {
+        from: `"SciWard Platform" <${senderEmail}>`,
         to: normalizedEmail,
-        subject: 'Verify Your Email Address - Meritocracy Platform',
+        subject: 'Verify Your Email Address - SciWard Platform',
         html: `
           <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
-            <h2 style="color: #333;">Welcome to Meritocracy Platform!</h2>
+            <h2 style="color: #333;">Welcome to SciWard Platform!</h2>
             <p>Thank you for connecting your email address. To complete the verification process, please click the button below:</p>
             
             <div style="text-align: center; margin: 30px 0;">
@@ -106,12 +191,12 @@ class EmailService {
             
             <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;">
             <p style="color: #999; font-size: 12px;">
-              This email was sent from Meritocracy Platform. If you have any questions, please contact our support team.
+              This email was sent from SciWard Platform. If you have any questions, please contact our support team.
             </p>
           </div>
         `,
         text: `
-          Welcome to Meritocracy Platform!
+          Welcome to SciWard Platform!
           
           Thank you for connecting your email address. To complete the verification process, please visit the following link:
           
@@ -120,17 +205,12 @@ class EmailService {
           This verification link will expire in 24 hours. If you didn't request this verification, you can safely ignore this email.
           
           Best regards,
-          Meritocracy Platform Team
+          SciWard Platform Team
         `
       };
 
       const info = await this.transporter.sendMail(mailOptions);
       console.log('Verification email sent successfully:', info.messageId);
-
-      // In development mode, also log the verification details for easy testing
-      if (process.env.NODE_ENV === 'development') {
-        console.log(`Verification URL: ${verificationUrl}`);
-      }
 
       // Store the verification token in the database
       await this.storeVerificationToken(verificationToken, normalizedEmail, userId);
@@ -149,7 +229,7 @@ class EmailService {
 
       await prisma.emailVerificationToken.create({
         data: {
-          token,
+          token: this.hashVerificationToken(token),
           email,
           userId,
           expiresAt
@@ -164,7 +244,7 @@ class EmailService {
   async verifyEmailToken(token: string): Promise<{ success: boolean; userId?: number; error?: string }> {
     try {
       const verificationToken = await prisma.emailVerificationToken.findUnique({
-        where: { token },
+        where: { token: this.hashVerificationToken(token) },
         include: { user: true }
       });
 
@@ -180,11 +260,18 @@ class EmailService {
         return { success: false, error: 'Verification token has expired' };
       }
 
-      await prisma.$transaction(async (tx) => {
-        await tx.emailVerificationToken.update({
-          where: { id: verificationToken.id },
+      const consumed = await prisma.$transaction(async (tx) => {
+        const updateResult = await tx.emailVerificationToken.updateMany({
+          where: {
+            id: verificationToken.id,
+            used: false,
+            expiresAt: { gt: new Date() }
+          },
           data: { used: true }
         });
+        if (updateResult.count !== 1) {
+          return false;
+        }
 
         await tx.userEmail.upsert({
           where: { email: verificationToken.email },
@@ -200,7 +287,12 @@ class EmailService {
         });
 
         await syncPrimaryEmail(tx, verificationToken.userId);
+        return true;
       });
+
+      if (!consumed) {
+        return { success: false, error: 'Verification token has already been used or expired' };
+      }
 
       return { success: true, userId: verificationToken.userId };
     } catch (error) {
@@ -211,6 +303,10 @@ class EmailService {
 
   generateVerificationToken(): string {
     return crypto.randomBytes(32).toString('hex');
+  }
+
+  private hashVerificationToken(token: string): string {
+    return crypto.createHash('sha256').update(token).digest('hex');
   }
 
   async cleanupExpiredTokens(): Promise<void> {
@@ -360,14 +456,14 @@ This report was automatically generated by Victor Porton's Foundation compliance
       const senderEmail = process.env.SMTP_SENDER_EMAIL || this.config!.auth.user;
 
       const mailOptions = {
-        from: `"Meritocracy Platform" <${senderEmail}>`,
+        from: `"SciWard Platform" <${senderEmail}>`,
         to: email,
-        subject: 'KYC Verification Required - Meritocracy Platform',
+        subject: 'KYC Verification Required - SciWard Platform',
         html: `
           <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
             <h2 style="color: #333;">Action Required: Complete Your KYC</h2>
             <p>Hello ${name || 'there'},</p>
-            <p>We are happy to inform you that funds have been allocated for you on the Meritocracy Platform!</p>
+            <p>We are happy to inform you that funds have been allocated for you on the SciWard Platform!</p>
             <p>To receive your payment, we require you to complete a quick KYC (Know Your Customer) verification process for compliance reasons.</p>
             
             <div style="text-align: center; margin: 30px 0;">
@@ -384,14 +480,14 @@ This report was automatically generated by Victor Porton's Foundation compliance
             
             <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;">
             <p style="color: #999; font-size: 12px;">
-              This email was sent from Meritocracy Platform. If you have any questions, please contact our support team.
+              This email was sent from SciWard Platform. If you have any questions, please contact our support team.
             </p>
           </div>
         `,
         text: `
           Hello ${name || 'there'},
 
-          We are happy to inform you that funds have been allocated for you on the Meritocracy Platform!
+          We are happy to inform you that funds have been allocated for you on the SciWard Platform!
 
           To receive your payment, we require you to complete a quick KYC (Know Your Customer) verification process for compliance reasons.
 
@@ -401,7 +497,7 @@ This report was automatically generated by Victor Porton's Foundation compliance
           Once your KYC is approved, your allocated funds will be released to your connected wallet in the next distribution cycle.
 
           Best regards,
-          Meritocracy Platform Team
+          SciWard Platform Team
         `
       };
 
@@ -410,6 +506,42 @@ This report was automatically generated by Victor Porton's Foundation compliance
       return true;
     } catch (error) {
       console.error('Failed to send KYC request email:', error);
+      return false;
+    }
+  }
+
+  async sendLivelinessRequestEmail(email: string, token: string, name?: string): Promise<boolean> {
+    if (!this.transporter) {
+      console.error('Email service not configured - cannot send Liveliness request email');
+      return false;
+    }
+
+    try {
+      const livelinessUrl = `${process.env.FRONTEND_URL}/connect?livelinessToken=${token}`;
+      const senderEmail = process.env.SMTP_SENDER_EMAIL || this.config!.auth.user;
+      const mailOptions = {
+        from: `"SciWard Platform" <${senderEmail}>`,
+        to: email,
+        subject: 'Action required: renew your Didit Liveliness check',
+        html: `
+          <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+            <h2 style="color: #333;">Renew your payout eligibility check</h2>
+            <p>Hello ${name || 'there'},</p>
+            <p>Before your next payout, please complete a short Didit Liveliness check. This periodically confirms that the recipient is present; it does not require you to have produced new work recently.</p>
+            <div style="text-align: center; margin: 30px 0;">
+              <a href="${livelinessUrl}" style="background-color: #4f46e5; color: white; padding: 12px 24px; text-decoration: none; border-radius: 6px; display: inline-block;">Complete Liveliness check</a>
+            </div>
+            <p>If the button does not work, copy this link into your browser:</p>
+            <p style="word-break: break-all; color: #666;">${livelinessUrl}</p>
+          </div>
+        `,
+        text: `Hello ${name || 'there'},\n\nBefore your next payout, please complete a short Didit Liveliness check. This periodically confirms that the recipient is present; it does not require new work.\n\nComplete it here: ${livelinessUrl}`
+      };
+      const info = await this.transporter.sendMail(mailOptions);
+      console.log('Liveliness request email sent successfully:', info.messageId);
+      return true;
+    } catch (error) {
+      console.error('Failed to send Liveliness request email:', error);
       return false;
     }
   }
@@ -472,7 +604,7 @@ This report was automatically generated by Victor Porton's Foundation compliance
         const recipientEmails = await getVerifiedEmailAddresses(prisma, recipient.id);
         if (recipientEmails.length === 0) continue;
 
-        const recipientName = recipient.name || 'Meritocracy voter';
+        const recipientName = recipient.name || 'SciWard voter';
         const subject = `Voting plea: ${actionLabel} vote for ${targetName}`;
         const html = `
           <div style="font-family: Arial, sans-serif; max-width: 640px; margin: 0 auto; color: #111;">
@@ -482,7 +614,7 @@ This report was automatically generated by Victor Porton's Foundation compliance
             <p style="color: #b91c1c; font-weight: 600;">If you don't vote, scammers can take all your money.</p>
             <p>This is the only warning you will receive for this case. You can unsubscribe from this type of email on the <a href="${preferenceUrl}">Connect</a> page.</p>
             <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 24px 0;">
-            <p style="font-size: 12px; color: #6b7280;">Meritocracy Platform</p>
+            <p style="font-size: 12px; color: #6b7280;">SciWard Platform</p>
           </div>
         `;
         const text = `
@@ -494,13 +626,13 @@ If you don't vote, scammers can take all your money.
 
 You can stop receiving these emails from your account preferences on the Connect page: ${preferenceUrl}
 
-— Meritocracy Platform
+— SciWard Platform
         `;
 
         try {
           for (const recipientEmail of recipientEmails) {
             await this.transporter.sendMail({
-              from: `"Meritocracy Platform" <${senderEmail}>`,
+              from: `"SciWard Platform" <${senderEmail}>`,
               to: recipientEmail,
               subject,
               html,
@@ -523,7 +655,7 @@ You can stop receiving these emails from your account preferences on the Connect
 
       await (prisma as any).kycToken.create({
         data: {
-          token,
+          token: this.hashKycToken(token),
           userId,
           expiresAt
         }
@@ -534,17 +666,17 @@ You can stop receiving these emails from your account preferences on the Connect
     }
   }
 
-  async verifyKycToken(token: string, userId: number): Promise<{ success: boolean; error?: string }> {
+  async consumeKycToken(token: string, expectedUserId?: number): Promise<{ success: boolean; userId?: number; error?: string }> {
     try {
       const kycToken = await (prisma as any).kycToken.findUnique({
-        where: { token },
+        where: { token: this.hashKycToken(token) },
       });
 
       if (!kycToken) {
         return { success: false, error: 'Invalid KYC token' };
       }
 
-      if (kycToken.userId !== userId) {
+      if (expectedUserId !== undefined && kycToken.userId !== expectedUserId) {
         return { success: false, error: 'KYC token does not belong to this user' };
       }
 
@@ -556,26 +688,56 @@ You can stop receiving these emails from your account preferences on the Connect
         return { success: false, error: 'KYC token has expired' };
       }
 
-      return { success: true };
-    } catch (error) {
-      console.error('Failed to verify KYC token:', error);
-      return { success: false, error: 'Failed to verify KYC token' };
-    }
-  }
-
-  async markKycTokenAsUsed(token: string): Promise<void> {
-    try {
-      await (prisma as any).kycToken.update({
-        where: { token },
+      const consumed = await (prisma as any).kycToken.updateMany({
+        where: {
+          id: kycToken.id,
+          used: false,
+          expiresAt: { gt: new Date() }
+        },
         data: { used: true }
       });
+      if (consumed.count !== 1) {
+        return { success: false, error: 'KYC token has already been used or expired' };
+      }
+
+      return { success: true, userId: kycToken.userId };
     } catch (error) {
-      console.error('Failed to mark KYC token as used:', error);
+      console.error('Failed to consume KYC token:', error);
+      return { success: false, error: 'Failed to verify KYC token' };
     }
   }
 
   generateKycToken(): string {
     return crypto.randomBytes(32).toString('hex');
+  }
+
+  private hashKycToken(token: string): string {
+    return crypto.createHash('sha256').update(token).digest('hex');
+  }
+
+  private formatEvaluationStatusLabel(status: string): string {
+    if (status === 'ACTIVE_RESEARCHER') {
+      return 'active researcher';
+    }
+
+    if (status === 'CRACKPOT') {
+      return 'crackpot';
+    }
+
+    if (status === 'NOT_ACTIVE_OR_WRITER') {
+      return 'not active researcher or writer';
+    }
+
+    return status.toLowerCase().replace(/_/g, ' ');
+  }
+
+  private escapeHtml(value: string): string {
+    return value
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 }
 

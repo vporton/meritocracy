@@ -1,0 +1,44 @@
+name: Application regression checks
+
+on:
+  pull_request:
+    branches: [main, stable]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: application-regression-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          # Match the Node major version used by the application Dockerfile.
+          node-version: '25'
+          cache: npm
+      - name: Install locked dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Authentication and security regression tests
+        run: npm run test:security --workspace backend
+      - name: Research isolation and integrity regression tests
+        run: npm run test:research --workspace backend
+      - name: Generate Prisma client (no database connection required)
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/ci
+        run: npm run db:generate --workspace backend
+      - name: Type-check and build backend
+        run: npm run build-backend
+      - name: Build and prerender frontend without contacting production
+        env:
+          VITE_API_URL: http://127.0.0.1:3001
+          VITE_FRONTEND_URL: http://127.0.0.1:5173
+        run: npm run build-frontend

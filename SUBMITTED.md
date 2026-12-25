@@ -181,7 +181,7 @@
 * Bellagio Center Residency Program Expression of Interest (EOI) https://residency.rockefellerfoundation.org/nomination/dashboard.asp - submitted 7 Mar 2026 - rejected 1 Jun 2026 "many candidates"
 * Codex for Open Source https://openai.com/form/codex-for-oss/ - submitted 7 Mar 2026
 * Renaissance Philanthropy https://www.renaissancephilanthropy.org - contacted 8 Mar 2026
-* Science Philanthropy Alliance - contacted 9 Mar 2026
+* Science Philanthropy Alliance - contacted 9 Mar 2026, contacted again 24 Dec 2026
 * DIV Fund https://www.div.fund/apply - TODO apply on rolling basis [need to read a long text]
 * https://www.google.com/search?q=open-science+foundations
   * OSSF https://openscience.software/ - emailed 7 Jun 2026

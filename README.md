@@ -2,6 +2,10 @@
 
 **Don't forget to run `git config core.hooksPath git_hooks`, if you are a maintainer!**
 
+Set `DATABASE_URL` in `backend/.env.test.local` to a dedicated local PostgreSQL
+database for integration tests and the pre-commit hook. Integration tests apply
+migrations and modify data in that database.
+
 (For the most functioning version, you may see the `stable` branch.)
 
 SciWard is an app that gathers crypto donations and distributes them among scientists, free software developers, and science marketers/popularizers whose salaries are based on their impact in promoting science (especially under-represented areas and discoveries).

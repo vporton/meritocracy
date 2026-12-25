@@ -1,11 +1,16 @@
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const backendRoot = path.resolve(__dirname, '..');
 
 process.env.NODE_ENV ??= 'test';
+dotenv.config({
+  path: process.env.DOTENV_CONFIG_PATH ?? path.join(backendRoot, '.env.test.local'),
+  quiet: true,
+});
 process.env.DATABASE_URL ??= 'postgres://meritocracy:123@localhost:5432/meritocracy';
 
 const env = process.env;

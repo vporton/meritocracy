@@ -2,14 +2,16 @@
 
 set -ex
 
+# Allow an isolated database for tests and schema checks.
+if [ -z "${DOTENV_CONFIG_PATH:-}" ] && [ -f backend/.env.test.local ]; then
+  export DOTENV_CONFIG_PATH="$PWD/backend/.env.test.local"
+fi
+
+npm run db:generate --workspace backend
 npm run build
 npm test
 
 cd backend
-
-# To avoid prisma errors.
-npm run db:generate
-
 # Prevent submitting, if has not been tested on a local DB.
 npx prisma migrate status --config prisma/prisma.config.js
 

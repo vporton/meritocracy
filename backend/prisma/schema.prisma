@@ -241,6 +241,17 @@ model AiResultSource {
   @@map("ai_result_sources")
 }
 
+// Records legacy AI responses that could not be migrated into AiResult.
+model AiResultMigrationException {
+  customId    String
+  sourceTable String
+  reason      String
+  createdAt   DateTime @default(now())
+
+  @@id([customId, sourceTable])
+  @@map("ai_result_migration_exceptions")
+}
+
 model TaskDependency {
   id           Int  @id @default(autoincrement())
   taskId       Int

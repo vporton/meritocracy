@@ -179,8 +179,7 @@ router.post('/requests/:token', limitConfirmation, async (req, res) => {
     if (checkout.origin !== 'https://checkout.stripe.com' || checkout.username || checkout.password) {
       throw new Error('Unexpected Checkout URL');
     }
-    res.send(salaryDocument('Pay $15 USD through Stripe',
-      `<p>Your assessment starts after Stripe confirms your payment.</p><p><a class="button" href="${html(checkout.href)}">Continue to Stripe</a></p>`));
+    res.redirect(303, checkout.href);
   } catch {
     console.warn('Salary checkout failed for task', task.id);
     res.status(503).send(salaryDocument('Stripe Checkout unavailable', requestButton(url, 'Try again')));

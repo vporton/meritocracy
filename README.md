@@ -91,9 +91,11 @@ cd meritocracy
 # Set NPM version
 nvm use v22.1.0
 
-# Install base dependencies
-npm run install
+# Install all workspace dependencies from the repository root
+npm ci
 ```
+
+Use the root `package-lock.json` for both workspaces; do not create separate lockfiles in `backend/` or `frontend/`.
 
 ### 3. Environment Setup
 

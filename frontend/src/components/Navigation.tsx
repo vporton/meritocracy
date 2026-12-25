@@ -1,14 +1,24 @@
 import { Link, useLocation } from 'react-router-dom'
-import { useState } from 'react'
+import { useRef, useState, type KeyboardEvent } from 'react'
 import { useAuth } from '../contexts/AuthContext'
 
 function Navigation() {
   const location = useLocation()
   const { user, isAuthenticated, logout, isLoading } = useAuth()
   const [isMenuOpen, setIsMenuOpen] = useState(false)
+  const toggleRef = useRef<HTMLButtonElement>(null)
 
-  const toggleMenu = () => setIsMenuOpen(!isMenuOpen)
+  const toggleMenu = () => setIsMenuOpen(open => !open)
   const closeMenu = () => setIsMenuOpen(false)
+
+  const handleNavigationKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    const toggle = toggleRef.current
+    if (event.key === 'Escape' && isMenuOpen && toggle?.getClientRects().length) {
+      event.preventDefault()
+      closeMenu()
+      toggle.focus()
+    }
+  }
 
   const isActive = (path: string) => location.pathname === path
 
@@ -17,7 +27,7 @@ function Navigation() {
   }
 
   return (
-    <nav className="nav" aria-label="Main">
+    <nav className="nav" aria-label="Main" onKeyDown={handleNavigationKeyDown}>
       <div className="nav-header">
         <Link to="/" className="nav-brand" aria-label="SciWard home" onClick={closeMenu}>
           <img
@@ -29,12 +39,20 @@ function Navigation() {
           />
           <span className="nav-brand-name">SciWard</span>
         </Link>
-        <button className="nav-toggle" onClick={toggleMenu} aria-label="Toggle navigation">
+        <button
+          ref={toggleRef}
+          type="button"
+          className="nav-toggle"
+          onClick={toggleMenu}
+          aria-label="Toggle navigation"
+          aria-expanded={isMenuOpen}
+          aria-controls="main-navigation-links"
+        >
           ☰
         </button>
       </div>
 
-      <div className={`nav-items ${isMenuOpen ? 'show' : ''}`}>
+      <div id="main-navigation-links" className={`nav-items ${isMenuOpen ? 'show' : ''}`}>
         <div className="nav-left">
           <Link
             to="/"

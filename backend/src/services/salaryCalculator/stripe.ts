@@ -4,6 +4,7 @@ import { frontendOrigin, priceCents, resultPath } from './input.js';
 
 const sessionId = z.string().regex(/^cs_(?:test|live)_[a-zA-Z0-9]+$/);
 const checkoutApi = 'https://api.stripe.com/v1/checkout/sessions';
+export const stripeCheckoutOrigin = 'https://checkout.stripe.com';
 const stripeSession = z.object({
   id: sessionId,
   mode: z.string(),

@@ -27,6 +27,7 @@ import banVotingRoutes from './routes/banVoting.js';
 import salaryCalculatorRoutes from './routes/salaryCalculator.js';
 import { salaryXCallbackPath } from './services/salaryCalculator/xConnection.js';
 import { calculatorPath } from './services/salaryCalculator/input.js';
+import { stripeCheckoutOrigin } from './services/salaryCalculator/stripe.js';
 import { startSalaryCalculatorWorker } from './services/salaryCalculator/worker.js';
 
 // Register TaskRunners
@@ -82,6 +83,7 @@ const evmRpcConnectSrc = [
 ] as const;
 
 const isFrontendHost = (host?: string) => Boolean(host && host === frontendHost);
+const salaryRequestPath = new RegExp(`^${calculatorPath}/requests/[\\w-]{43}/?$`, 'i');
 const isLocalhostOrigin = (origin?: string) => {
   if (!origin) {
     return false;
@@ -109,6 +111,9 @@ app.use(helmet({
         'https://www.googletagmanager.com', 'https://*.google-analytics.com', 'https://*.google.com',
       ],
       frameSrc: ["'self'", 'https://verify.walletconnect.com', 'https://verify.walletconnect.org', 'https://secure.walletconnect.com', 'https://secure.walletconnect.org'],
+      // Browsers can apply form-action to the redirect after the checkout form POST.
+      formAction: [req => salaryRequestPath.test(req.url?.split('?', 1)[0] ?? '')
+        ? `'self' ${stripeCheckoutOrigin}` : "'self'"],
       objectSrc: ["'none'"],
       upgradeInsecureRequests: [],
     },

@@ -9,7 +9,7 @@ import {
 } from '../services/salaryCalculator/orders.js';
 import { html, salaryDocument, salaryForm } from '../services/salaryCalculator/page.js';
 import {
-  createSalaryCheckout, paidSalaryOrder, readStripeEvent, retrieveSalaryCheckout, stripeConfigured,
+  createSalaryCheckout, paidSalaryOrder, readStripeEvent, retrieveSalaryCheckout, stripeCheckoutOrigin, stripeConfigured,
 } from '../services/salaryCalculator/stripe.js';
 import { salaryShareUrl } from '../services/salaryCalculator/x.js';
 
@@ -176,7 +176,7 @@ router.post('/requests/:token', limitConfirmation, async (req, res) => {
     if (session.status === 'expired') return missing(res);
     if (session.status !== 'open' || !session.url) throw new Error('Checkout unavailable');
     const checkout = new URL(session.url);
-    if (checkout.origin !== 'https://checkout.stripe.com' || checkout.username || checkout.password) {
+    if (checkout.origin !== stripeCheckoutOrigin || checkout.username || checkout.password) {
       throw new Error('Unexpected Checkout URL');
     }
     res.redirect(303, checkout.href);

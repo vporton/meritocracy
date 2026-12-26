@@ -42,5 +42,5 @@ jobs:
           VITE_API_URL: http://127.0.0.1:3001
           VITE_FRONTEND_URL: http://127.0.0.1:5173
         run: npm run build-frontend
-      - name: Check prerendered navigation accessibility markup
-        run: node --test frontend/scripts/navigation.test.mjs
+      - name: Check prerendered navigation and public audit directory
+        run: node --test frontend/scripts/*.test.mjs

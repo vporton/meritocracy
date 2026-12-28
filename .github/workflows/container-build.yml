@@ -1,0 +1,37 @@
+name: Container build checks
+
+on:
+  pull_request:
+    branches: [main, stable]
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - package.json
+      - package-lock.json
+      - backend/package.json
+      - frontend/package.json
+      - .github/workflows/container-build.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: container-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the Fly.io image without deployment or production access
+        run: |
+          docker build \
+            --build-arg VITE_API_URL=http://127.0.0.1:3001 \
+            --build-arg VITE_FRONTEND_URL=http://127.0.0.1:5173 \
+            --build-arg VITE_GA4_MEASUREMENT_ID= \
+            -t sciward-pr-check .

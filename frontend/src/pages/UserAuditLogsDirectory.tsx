@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { Helmet } from 'react-helmet-async'
 import { Link, useSearchParams } from 'react-router-dom'
 import Canonical from '../components/Canonical'
 import { getFrontendOrigin } from '../config/origins'
-import { User, usersApi } from '../services/api'
+import { type User, usersApi } from '../services/api'
+import { auditDirectoryQuery, parseAuditDirectoryCursor } from '../utils/auditDirectoryQuery'
 import './UserAuditLogsDirectory.css'
 
 function displayName(user: User) {
@@ -12,30 +13,14 @@ function displayName(user: User) {
 }
 
 export default function UserAuditLogsDirectory() {
-  const [users, setUsers] = useState<User[]>([])
-  const [isLoading, setIsLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
   const [searchParams] = useSearchParams()
-  const cursorParam = searchParams.get('cursor')
-  const cursor = cursorParam && /^\d+$/.test(cursorParam) ? Number(cursorParam) : undefined
-  const [nextCursor, setNextCursor] = useState<number | null>(null)
-
-  useEffect(() => {
-    const loadUsers = async () => {
-      try {
-        const response = await usersApi.getAll(cursor)
-        setUsers(response.data.items)
-        setNextCursor(response.data.pagination.nextCursor)
-      } catch (requestError) {
-        console.error('Failed to load users for audit-log directory:', requestError)
-        setError('Failed to load users. Please try again later.')
-      } finally {
-        setIsLoading(false)
-      }
-    }
-
-    loadUsers()
-  }, [cursor])
+  const cursor = parseAuditDirectoryCursor(searchParams.get('cursor'))
+  const { data, isPending, isError } = useQuery(auditDirectoryQuery(cursor, async (pageCursor, signal) => {
+    const response = await usersApi.getAll(pageCursor, 25, signal)
+    return response.data
+  }))
+  const users = data?.items ?? []
+  const nextCursor = data?.pagination.nextCursor
 
   return (
     <div className="user-audit-logs-directory">
@@ -52,10 +37,10 @@ export default function UserAuditLogsDirectory() {
           <p>Browse the public AI research and sources behind each user's recommended salary.</p>
         </header>
 
-        {isLoading ? (
-          <div className="directory-status loading">Loading users...</div>
-        ) : error ? (
-          <div className="directory-status error-message">{error}</div>
+        {isPending ? (
+          <div className="directory-status loading" role="status">Loading users...</div>
+        ) : isError ? (
+          <div className="directory-status error-message" role="alert">Failed to load users. Please try again later.</div>
         ) : users.length === 0 ? (
           <div className="directory-status empty-state">No users are available yet.</div>
         ) : (

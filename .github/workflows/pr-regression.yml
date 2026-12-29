@@ -31,6 +31,8 @@ jobs:
         run: npm run test:security --workspace backend
       - name: Research isolation and integrity regression tests
         run: npm run test:research --workspace backend
+      - name: Audit directory pagination regression tests
+        run: node --import tsx --test frontend/scripts/audit-directory-query.test.ts
       - name: Generate Prisma client (no database connection required)
         env:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/ci

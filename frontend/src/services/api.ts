@@ -224,8 +224,8 @@ interface UserDirectoryPage {
 
 // Users API
 export const usersApi = {
-  getAll: (cursor?: number, pageSize = 25): Promise<AxiosResponse<UserDirectoryPage>> =>
-    api.get('/api/users', { params: { ...(cursor ? { cursor } : {}), pageSize } }),
+  getAll: (cursor?: number, pageSize = 25, signal?: AbortSignal): Promise<AxiosResponse<UserDirectoryPage>> =>
+    api.get('/api/users', { params: { ...(cursor ? { cursor } : {}), pageSize }, signal }),
   getById: (id: number): Promise<AxiosResponse<User>> => api.get(`/api/users/${id}`),
   create: (userData: CreateUserData): Promise<AxiosResponse<User>> => api.post('/api/users', userData),
   update: (id: number, userData: UpdateUserData): Promise<AxiosResponse<User>> => api.put(`/api/users/${id}`, userData),

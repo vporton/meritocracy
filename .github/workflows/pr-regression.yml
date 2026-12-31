@@ -35,6 +35,8 @@ jobs:
         env:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/ci
         run: npm run db:generate --workspace backend
+      - name: Audit Markdown rendering regression tests
+        run: node --import tsx --test frontend/scripts/markdown.test.ts
       - name: Type-check and build backend
         run: npm run build-backend
       - name: Build and prerender frontend without contacting production

@@ -63,7 +63,7 @@ test('Returning email sign-in and OAuth ticket redemption require single-use pro
   }
 });
 
-test('Legacy GitHub login sends one recovery email and binds the ID only after account proof', async t => {
+test('GitHub sign-in never sends email and requires account proof for a legacy username', async t => {
   const server = express().use(express.json()).use('/api/auth', auth).listen(0, '127.0.0.1');
   const original = process.env;
   process.env = { ...original, GITHUB_CLIENT_ID: 'test', GITHUB_CLIENT_SECRET: 'mock',
@@ -90,17 +90,9 @@ test('Legacy GitHub login sends one recovery email and binds the ID only after a
       assert.equal(url, 'https://api.github.com/user');
       return Response.json({ login, id });
     });
-    let token = '';
-    const send = t.mock.method(emailService, 'sendVerificationEmail', async (recipient: string, secret: string, userId: number) => {
-      assert.equal(recipient, email);
-      assert.equal(userId, user.id);
-      token = secret;
-      await prisma.emailVerificationToken.create({
-        data: { userId, email, token: hashOpaqueToken(secret), expiresAt: new Date(Date.now() + 60000) },
-      });
-      return true;
+    const send = t.mock.method(emailService, 'sendVerificationEmail', async () => {
+      throw new Error('GitHub must not send a verification email');
     });
-    let proof = '';
     async function connect(bearer?: string) {
       const start = await request(base + '/oauth/github/start', {
         method: 'POST', headers: bearer ? { authorization: 'Bearer ' + bearer } : {},
@@ -111,28 +103,22 @@ test('Legacy GitHub login sends one recovery email and binds the ID only after a
         redirect: 'manual', headers: { cookie },
       });
       assert.equal(result.status, 303);
-      proof = result.headers.getSetCookie().find(value => value.startsWith('sciward_github='))?.split(';')[0] ?? '';
       return new URL(result.headers.get('location')!).searchParams.get('oauthError');
     }
-    assert.equal(await connect(), 'check-email');
-    assert.equal(await connect(), 'check-email');
-    assert.equal(send.mock.callCount(), 1);
+    assert.equal(await connect(), 'legacy');
     assert.equal(await prisma.session.count({ where: { userId: user.id } }), 0);
     assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: user.id } })).githubAccountId, null);
-    assert.ok(proof);
-    const verify = await request(base + '/verify/email', {
-      method: 'POST', headers: { 'content-type': 'application/json', cookie: proof }, body: JSON.stringify({ token }),
+
+    // Any existing authenticated session can confirm the GitHub identity.
+    const bearer = randomUUID();
+    await prisma.session.create({
+      data: { userId: user.id, token: hashOpaqueToken(bearer), expiresAt: new Date(Date.now() + 60000) },
     });
-    const signedIn = await verify.json();
-    assert.equal(signedIn.user.githubAccountId, String(id));
+    assert.equal(await connect(bearer), null);
     assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: user.id } })).githubAccountId, String(id));
     assert.equal(await connect(), null);
-    assert.equal(send.mock.callCount(), 1);
-    // Reverse order: a signed-in owner can verify a legacy connection directly.
-    await prisma.user.update({ where: { id: user.id }, data: { githubAccountId: null } });
-    assert.equal(await connect(signedIn.session.token), null);
-    assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: user.id } })).githubAccountId, String(id));
-    assert.equal(send.mock.callCount(), 1);
+    assert.equal(send.mock.callCount(), 0);
+    assert.equal(await prisma.emailVerificationToken.count({ where: { userId: user.id } }), 0);
   } finally {
     await prisma.user.delete({ where: { id: user.id } });
   }

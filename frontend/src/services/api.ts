@@ -258,7 +258,7 @@ export const authApi = {
   registerEmail: (email: string, name?: string): Promise<AxiosResponse<{ message: string; user?: User; session?: { token: string; expiresAt: string }; requiresVerification?: boolean }>> =>
     api.post('/api/auth/register/email', { email, name }),
   verifyEmail: (token: string): Promise<AxiosResponse<{ message: string; user: User; session: { token: string; expiresAt: string } }>> =>
-    api.post('/api/auth/verify/email', { token }, { withCredentials: true }),
+    api.post('/api/auth/verify/email', { token }),
   resendVerification: (email?: string): Promise<AxiosResponse<{ message: string }>> =>
     api.post('/api/auth/resend-verification', email ? { email } : {}),
   disconnectProvider: (provider: string, payload?: Record<string, unknown>): Promise<AxiosResponse<{ message: string; user: User | null; deleted?: boolean }>> =>

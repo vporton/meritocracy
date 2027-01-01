@@ -1045,15 +1045,14 @@ const ConnectForm = () => {
     const messages: Record<string, string> = {
       cancelled: 'Sign-in was cancelled or the provider did not return a code.',
       state: 'Sign-in expired. Allow cookies and try again in this tab.',
-      legacy: 'This GitHub connection needs one-time verification. Sign in with another linked account, then select Verify GitHub.',
       'github-config': 'SciWard could not authenticate its GitHub app. Please report this configuration error.',
       'github-code': 'GitHub rejected the sign-in code. Start a fresh sign-in in this tab.',
       'github-token': 'The GitHub token service did not complete sign-in. Please try later.',
       'github-profile': 'GitHub could not return your profile. Please check your GitHub app authorization.',
       conflict: 'This identity belongs to another account. Sign out first to use it.',
     };
-    if (provider === 'github' && failure === 'check-email') {
-      setConnectStatus({ github: 'verification-sent' });
+    if (provider === 'github' && failure === 'legacy') {
+      setConnectStatus({ github: 'legacy' });
       return;
     }
     if (failure) {
@@ -1538,6 +1537,7 @@ const ConnectForm = () => {
     const displayName = providerDisplayNames[provider] || provider.charAt(0).toUpperCase() + provider.slice(1);
 
     // Special handling for email: check verification status
+    if (provider === 'email' && status === 'verification-sent') return 'Check Email!';
     if (provider === 'email' && !status) {
       if (verifiedEmails.length > 0) {
         return 'Disconnect Email';
@@ -1593,8 +1593,6 @@ const ConnectForm = () => {
         return 'Disconnecting...';
       case 'success':
         return 'Success!';
-      case 'verification-sent':
-        return 'Check Email!';
       case 'error':
         return `Try ${displayName} Again`;
       case 'cancelled':
@@ -1613,7 +1611,7 @@ const ConnectForm = () => {
       className += ' loading';
     }
     if (status === 'success') className += ' success';
-    if (status === 'verification-sent') className += ' verification-sent';
+    if (provider === 'email' && status === 'verification-sent') className += ' verification-sent';
     if (status === 'error') className += ' error';
 
     // Special handling for email verification status
@@ -1701,10 +1699,6 @@ const ConnectForm = () => {
 
       {needsGitHubVerification && (
         <p role="status">Select Verify GitHub below to confirm @{user?.githubHandle} for future sign-ins.</p>
-      )}
-      {connectStatus.github === 'verification-sent' && !user && (
-        <p role="status">Open the link sent to your verified SciWard email in this browser within 15 minutes
-          to finish linking GitHub. After that, either GitHub or email will sign you in.</p>
       )}
       {connectStatus.error && <p role="alert" className="error-message">{connectStatus.error}</p>}
       {connectStatus.email === 'verification-sent' && <p role="status">Check your email for a one-time sign-in link.</p>}
@@ -1842,6 +1836,12 @@ const ConnectForm = () => {
           <img src="/github-mark.svg" alt="GitHub" className="connect-icon github-logo" />
           {getButtonText('github')}
         </button>
+        {connectStatus.github === 'legacy' && !needsGitHubVerification && (
+          <p role="alert" className="error-message">
+            This SciWard account has only a GitHub username on file. Sign in once with any other
+            linked method, then select Verify GitHub. Future GitHub sign-ins will work directly.
+          </p>
+        )}
         {connectStatus.github === 'error' && connectStatus.error && <p className="error-message">{connectStatus.error}</p>}
         {needsGitHubVerification && (
           <button type="button" className="cancel-button" disabled={isLoading || connectStatus.github === 'processing' || connectStatus.github === 'disconnecting'}

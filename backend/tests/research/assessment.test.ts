@@ -1,3 +1,4 @@
+import { parseReviewUrls, readReviews } from '../../src/services/research/reviews.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ResponseInput, ResponseOutputItem } from 'openai/resources/responses/responses';
@@ -337,4 +338,47 @@ test('Fake mode exercises selection without provider or Responses API requests',
   assert.equal(selectAssessment([{ restricted, open }], [])?.selectedStream, 'restricted');
   assert.equal(requests.length, 0);
   assert.equal(payloads.length, 0);
+});
+
+test('Submitted reviews support removal, deduplication and bounded public links', async () => {
+  const url = 'https://reviews.example/article';
+  assert.deepEqual(parseReviewUrls([]), []);
+  const urls = Array.from({ length: 25 }, (_, index) => url + index);
+  assert.deepEqual(parseReviewUrls(urls), urls);
+  const reviews = await readReviews(urls, async () => ({ status: 200, type: 'text/plain', text: 'Review' }));
+  assert.deepEqual(reviews.map(review => review.url), urls);
+  assert.deepEqual(parseReviewUrls([url, ' ' + url]), [url]);
+  for (const bad of [[1], [null], ['http://reviews.example'], ['https://127.0.0.1']]) {
+    assert.throws(() => parseReviewUrls(bad));
+  }
+  const fetched: string[] = [];
+  const pages = await readReviews([url], async (target, options) => {
+    fetched.push(target);
+    assert.equal(options.token, undefined);
+    if (target.endsWith('/missing')) throw new Error('Unavailable');
+    return { status: 200, type: 'text/html', text: target === url
+      ? 'Review <a href="https://localhost/">private</a><a href="/source">source</a><a href="/missing">missing</a><a href="/extra">extra</a>'
+      : 'Source <a href="/nested">nested</a>' };
+  });
+  assert.deepEqual(fetched, [url, 'https://reviews.example/source', 'https://reviews.example/missing']);
+  assert.equal(pages.length, 2);
+  assert.equal(pages[1].linkedFrom, url);
+});
+
+test('Optional reviews are isolated from tools and can only increase a valid baseline', async () => {
+  const reviews = [{ url: 'https://reviews.example/article', text: 'Independent analysis' }];
+  for (const [reviewScore, suspectReview, expected] of [
+    [0.0002, false, 0.0002], [0.00001, false, 0.0001], [0.0002, true, 0.0001],
+  ] as const) {
+    const { works } = providerFixture();
+    const { model, payloads } = modelFixture({ reviewScore, suspectReview });
+    const scope = works.scope(await works.snapshot(account, signal), signal);
+    const run = await model.restricted(scope, account, gdp, date, signal, reviews);
+    assert.equal(run.status, 'VALID');
+    assert.equal(run.assessment?.worthAsFractionOfGDP, expected);
+    assert.equal(run.sources.includes(reviews[0].url), expected > 0.0001);
+    const calls = payloads.filter(p => JSON.stringify(p.input).includes(reviews[0].url));
+    assert.equal(calls.length, suspectReview ? 1 : 2);
+    assert.ok(calls.every(p => p.tool_choice === 'none'));
+  }
 });

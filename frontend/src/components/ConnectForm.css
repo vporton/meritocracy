@@ -734,3 +734,13 @@
       width: 100%;
     }
   }
+
+#review-urls {
+  box-sizing: border-box;
+  width: 100%;
+  resize: vertical;
+  padding: 0.75rem;
+  font: inherit;
+  border: 1px solid #aaa;
+  border-radius: 6px;
+}

@@ -56,7 +56,7 @@ function doiPath(doi: string): string {
   return doi.split('/').map(encodeURIComponent).join('/');
 }
 
-function plainText(value: string): string {
+export function plainText(value: string): string {
   const pieces: string[] = [];
   let hidden: string | undefined;
   let start = 0;

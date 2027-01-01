@@ -1,3 +1,4 @@
+import { readReviews } from './reviews.js';
 import { createHash } from 'node:crypto';
 import type { Prisma, PrismaClient, Task, User } from '@prisma/client';
 import { TaskStatus } from '../../types/task.js';
@@ -5,7 +6,7 @@ import emailService from '../EmailService.js';
 import { GlobalDataService } from '../GlobalDataService.js';
 import { createResearchModel } from './model.js';
 import { hasBaseline, makeRun, selectAssessment, type AssessmentPair, type Run } from './assessment.js';
-import { VerifiedWorks, type ResearchAccount } from './verifiedWorks.js';
+import { VerifiedWorks } from './verifiedWorks.js';
 
 export const RESEARCH_EVALUATION_RUNNER = 'ResearchAssessmentRunner';
 const leaseMs = 6 * 60 * 1_000; // Snapshot, up to three pairs, one restricted retry, and persistence.
@@ -13,7 +14,7 @@ const retryMs = 3 * 60 * 1_000;
 const assessmentTimeoutMs = 65_000;
 const maxAttempts = 2;
 
-type UserSnapshot = Pick<User, 'id' | 'name' | 'orcidId' | 'githubHandle' | 'githubAccountId' |
+type UserSnapshot = Pick<User, 'id' | 'reviewUrls' | 'name' | 'orcidId' | 'githubHandle' | 'githubAccountId' |
   'bitbucketHandle' | 'gitlabHandle' | 'onboarded' | 'evaluationBlockReason'>;
 type Disposition = 'APPLIED' | 'NO_RECOMMENDATION';
 type JobData = {
@@ -48,7 +49,7 @@ export function summarizeResearchTask(task: Pick<Task, 'id' | 'runnerData' | 'st
 }
 
 const userSelection = {
-  id: true, name: true, orcidId: true, githubHandle: true, githubAccountId: true,
+  id: true, reviewUrls: true, name: true, orcidId: true, githubHandle: true, githubAccountId: true,
   bitbucketHandle: true, gitlabHandle: true, onboarded: true, evaluationBlockReason: true,
 } as const;
 
@@ -177,13 +178,16 @@ export class ResearchEvaluationJob {
     const loadManifest = () => model.config.fake ? [] :
       works.snapshot(account, AbortSignal.timeout(20_000)).catch(() => undefined);
     let manifest = await loadManifest();
-    const assessBaseline = () => {
+    let reviewSnapshot: ReturnType<typeof readReviews> | undefined;
+    const assessBaseline = async () => {
       if (!manifest) return makeRun('restricted', 'FAILED', 'Verified provider snapshot could not be fetched.');
       if (!manifest.length && !model.config.fake) return makeRun('restricted', 'NO_VERIFIED_EVIDENCE',
         'No eligible public works, or a legacy GitHub connection requires verification.');
+      const reviews = !model.config.fake && user.reviewUrls?.length
+        ? await (reviewSnapshot ??= readReviews(user.reviewUrls)) : [];
       const signal = AbortSignal.timeout(assessmentTimeoutMs);
       return model.restricted(works.scope(manifest, signal), { orcidId: user.orcidId, githubHandle: user.githubHandle },
-        gdp, asOf, signal);
+        gdp, asOf, signal, reviews);
     };
     const pairs: AssessmentPair[] = [];
     const runs: Run[] = [];
@@ -256,11 +260,12 @@ export class ResearchEvaluationJob {
   }
 }
 
-function sameAccount(previous: ResearchAccount, current: ResearchAccount): boolean {
+function sameAccount(previous: UserSnapshot, current: UserSnapshot): boolean {
   return previous.orcidId === current.orcidId && previous.githubAccountId === current.githubAccountId &&
-    previous.githubHandle === current.githubHandle;
+    previous.githubHandle === current.githubHandle &&
+    JSON.stringify(previous.reviewUrls) === JSON.stringify(current.reviewUrls);
 }
 
-function accountSnapshot(account: ResearchAccount): string {
-  return createHash('sha256').update(JSON.stringify([account.orcidId, account.githubAccountId, account.githubHandle])).digest('hex');
+function accountSnapshot(account: UserSnapshot): string {
+  return createHash('sha256').update(JSON.stringify([account.orcidId, account.githubAccountId, account.githubHandle, ...(account.reviewUrls ?? [])])).digest('hex');
 }

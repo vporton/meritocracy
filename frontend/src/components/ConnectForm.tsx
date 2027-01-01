@@ -428,6 +428,27 @@ const ConnectForm = () => {
   const evaluationUserId = user?.id;
   const needsEvaluation = isAuthenticated && !!evaluationUserId && !user?.onboarded;
   const evaluationStatus = evaluation?.status;
+  const [reviewDraft, setReviewDraft] = useState<{ userId: number; text: string }>();
+  const [savingReviews, setSavingReviews] = useState(false);
+  const [reviewMessage, setReviewMessage] = useState('');
+  const savedReviews = user?.reviewUrls?.join('\n') ?? '';
+  const reviewText = reviewDraft && reviewDraft.userId === user?.id ? reviewDraft.text : savedReviews;
+  const reviewsChanged = reviewText !== savedReviews;
+  const saveReviews = async () => {
+    setSavingReviews(true);
+    setReviewMessage('');
+    try {
+      const reviewUrls = reviewText.split('\n').map(line => line.trim()).filter(Boolean);
+      await api.put('/api/evaluation/reviews', { reviewUrls });
+      await refreshUser();
+      setReviewDraft(undefined);
+      setReviewMessage('Reviews saved.');
+    } catch (error: any) {
+      setReviewMessage(error.response?.data?.error || 'Could not save reviews.');
+    } finally {
+      setSavingReviews(false);
+    }
+  };
 
   useEffect(() => {
     if (!needsEvaluation) {
@@ -1717,6 +1738,31 @@ const ConnectForm = () => {
       {renderConnectedStatus()}
       {renderVotingPleaPreference()}
 
+      {isAuthenticated && user && (
+        <div className="addresses-form">
+          <h3><label htmlFor="review-urls">Third-party reviews (optional)</label></h3>
+          <p id="review-help" className="addresses-form-note">
+            Add public HTTPS links to independent reviews of your work, one per line.
+            We may also read pages linked directly from each review. Use HTML or plain text pages.
+            Remove a line and save to delete a review.
+          </p>
+          <textarea id="review-urls" aria-describedby="review-help" rows={4} spellCheck={false}
+            placeholder="https://example.org/review" value={reviewText}
+            disabled={savingReviews || onboardingLoading || evaluationStatus === 'NOT_STARTED' || evaluationStatus === 'INITIATED'}
+            onChange={event => {
+              setReviewDraft({ userId: user.id, text: event.target.value });
+              setReviewMessage('');
+            }} />
+          <div className="form-actions">
+            <button type="button" className="submit-button" onClick={saveReviews}
+              disabled={!reviewsChanged || savingReviews || onboardingLoading || evaluationStatus === 'NOT_STARTED' || evaluationStatus === 'INITIATED'}>
+              {savingReviews ? 'Saving…' : 'Save reviews'}
+            </button>
+          </div>
+          <p role="status">{reviewMessage || (reviewsChanged ? 'Save changes before starting evaluation.' : '')}</p>
+        </div>
+      )}
+
       {isAuthenticated && user && !user.onboarded && (
         <div className="evaluation-start-card">
           <p>
@@ -1736,7 +1782,7 @@ const ConnectForm = () => {
           <button
             className="connect-button start-evaluation-button"
             onClick={handleStartEvaluation}
-            disabled={!hasConnectedAccounts() || onboardingLoading || evaluationStatus === 'NOT_STARTED'}
+            disabled={reviewsChanged || savingReviews || !hasConnectedAccounts() || onboardingLoading || evaluationStatus === 'NOT_STARTED'}
           >
             <span className="connect-icon">🚀</span>
             {onboardingLoading ? 'Starting Evaluation...' : 'Start Evaluation'}

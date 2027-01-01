@@ -42,6 +42,7 @@ interface User {
   orcidId?: string;
   githubHandle?: string;
   githubAccountId?: string | null;
+  reviewUrls?: string[];
   bitbucketHandle?: string;
   gitlabHandle?: string;
   onboarded: boolean;

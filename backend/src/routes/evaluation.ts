@@ -1,3 +1,4 @@
+import { parseReviewUrls } from '../services/research/reviews.js';
 import express from 'express';
 import { UserEvaluationFlow } from '../services/UserEvaluationFlow.js';
 import { TaskManager } from '../services/TaskManager.js';
@@ -11,6 +12,24 @@ import { startApiSelfKeepAlive } from '../services/SelfPingKeepAlive.js';
 const router = express.Router();
 const evaluations = new UserEvaluationFlow(prisma);
 registerAllRunners();
+
+router.put('/reviews', requireAuth, async (req, res) => {
+  let reviewUrls: string[];
+  try {
+    reviewUrls = parseReviewUrls(req.body?.reviewUrls);
+  } catch {
+    return res.status(400).json({ error: 'Enter public HTTPS URLs without credentials or fragments, one per line.' });
+  }
+  try {
+    const updated = await prisma.user.updateMany({
+      where: { id: (req as any).userId, isDeleted: false }, data: { reviewUrls },
+    });
+    if (!updated.count) return res.status(404).json({ error: 'User not found' });
+    return res.json({ reviewUrls });
+  } catch {
+    return res.status(500).json({ error: 'Could not save reviews.' });
+  }
+});
 
 router.get('/status', requireAuth, async (req, res) => {
   try {

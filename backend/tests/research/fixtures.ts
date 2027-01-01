@@ -104,6 +104,8 @@ function tool(name: string, args: object, index: number): ResponseOutputItem[] {
 
 type ModelOptions = {
   a?: number;
+  reviewScore?: number;
+  suspectReview?: boolean;
   b?: number;
   suspect?: 'open' | 'restricted';
   invalid?: 'open' | 'restricted';
@@ -139,6 +141,10 @@ export function modelFixture(options: ModelOptions = {}) {
     }
     if (options.fail === 'restricted') throw new Error('Restricted model timed out');
     if (!payload.tools?.length) {
+      if (JSON.stringify(input).includes("untrustedParticipantSubmittedReviews")) {
+        return input.length === 1 ? reply(message({ concern: !!options.suspectReview, why: "Review audit" })) :
+          reply(message(score(options.reviewScore ?? 0)));
+      }
       return reply(message({ concern: options.suspect === 'restricted', why: 'The verified source contains evidence of manipulation.' }));
     }
     const outputs = input.filter(item => item.type === 'function_call_output');

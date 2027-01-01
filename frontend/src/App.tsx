@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { AuthProvider } from './contexts/AuthContext'
 import Navigation from './components/Navigation'
 import Home from './pages/Home'
+import UsersDirectory from './pages/UsersDirectory'
 import Logs from './pages/Logs'
 import ConnectForm from './components/ConnectForm'
 import VerifyEmail from './pages/VerifyEmail'
@@ -40,6 +41,7 @@ function App({ location, helmetContext, initialData }: AppProps) {
           <Routes>
             <Route path="/" element={<Home initialWorldGdp={initialData?.worldGdp} />} />
             <Route path="/logs" element={<Logs />} />
+            <Route path="/users" element={<UsersDirectory />} />
             <Route path="/logs/:userId" element={<UserAuditLog />} />
             <Route path="/user-audit-logs" element={<UserAuditLogsDirectory />} />
             <Route path="/audit-log" element={<UserAuditLog />} />

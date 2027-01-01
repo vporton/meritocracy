@@ -177,6 +177,16 @@ app.use('/api/ban-voting', banVotingRoutes);
 app.use(calculatorPath, salaryCalculatorRoutes);
 
 if (frontendStatic) {
+  // Serve matching prerendered markup on direct visits and sign-in redirects.
+  for (const page of ['connect', 'verify-email']) {
+    const html = path.join(frontendDistPath, page + '.html');
+    if (!fs.existsSync(html)) continue;
+    app.get('/' + page, (req, res, next) => {
+      if (!isFrontendHost(req.hostname)) return next();
+      res.sendFile(html);
+    });
+  }
+
   app.use((req, res, next) => {
     if (!isFrontendHost(req.hostname) || req.method !== 'GET' || req.path.startsWith('/api')) {
       next();

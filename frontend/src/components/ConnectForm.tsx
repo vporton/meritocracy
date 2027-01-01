@@ -1743,7 +1743,7 @@ const ConnectForm = () => {
           <h3><label htmlFor="review-urls">Third-party reviews (optional)</label></h3>
           <p id="review-help" className="addresses-form-note">
             Add public HTTPS links to independent reviews of your work, one per line.
-            We may also read pages linked directly from each review. Use HTML or plain text pages.
+            Reviews can raise or lower your rating. We may also read pages linked directly from each review. Use HTML or plain text pages.
             Remove a line and save to delete a review.
           </p>
           <textarea id="review-urls" aria-describedby="review-help" rows={4} spellCheck={false}

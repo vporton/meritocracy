@@ -365,10 +365,10 @@ test('Submitted reviews support removal, deduplication and bounded public links'
   assert.equal(pages[1].linkedFrom, url);
 });
 
-test('Optional reviews are isolated from tools and can only increase a valid baseline', async () => {
+test('Optional reviews are isolated from tools and can raise or lower a valid baseline', async () => {
   const reviews = [{ url: 'https://reviews.example/article', text: 'Independent analysis' }];
   for (const [reviewScore, suspectReview, expected] of [
-    [0.0002, false, 0.0002], [0.00001, false, 0.0001], [0.0002, true, 0.0001],
+    [0.0002, false, 0.0002], [0.00001, false, 0.00001], [0.0002, true, 0.0001],
   ] as const) {
     const { works } = providerFixture();
     const { model, payloads } = modelFixture({ reviewScore, suspectReview });
@@ -376,7 +376,7 @@ test('Optional reviews are isolated from tools and can only increase a valid bas
     const run = await model.restricted(scope, account, gdp, date, signal, reviews);
     assert.equal(run.status, 'VALID');
     assert.equal(run.assessment?.worthAsFractionOfGDP, expected);
-    assert.equal(run.sources.includes(reviews[0].url), expected > 0.0001);
+    assert.equal(run.sources.includes(reviews[0].url), !suspectReview);
     const calls = payloads.filter(p => JSON.stringify(p.input).includes(reviews[0].url));
     assert.equal(calls.length, suspectReview ? 1 : 2);
     assert.ok(calls.every(p => p.tool_choice === 'none'));

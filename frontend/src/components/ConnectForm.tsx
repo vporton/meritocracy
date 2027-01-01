@@ -1702,30 +1702,7 @@ const ConnectForm = () => {
       )}
       {connectStatus.error && <p role="alert" className="error-message">{connectStatus.error}</p>}
       {connectStatus.email === 'verification-sent' && <p role="status">Check your email for a one-time sign-in link.</p>}
-      <div className="addresses-form">
-        <h3><label htmlFor="review-urls">Third-party reviews (optional)</label></h3>
-        <p id="review-help" className="addresses-form-note">
-          Add public HTTPS links to independent reviews of your work, one per line.
-          Reviews can raise or lower your rating. We may also read pages linked directly from each review. Use HTML or plain text pages.
-          Remove a line and save to delete a review.
-        </p>
-        <textarea id="review-urls" aria-describedby="review-help" rows={4} spellCheck={false}
-          placeholder="https://example.org/review" value={reviewText}
-          disabled={savingReviews || onboardingLoading || evaluationStatus === 'NOT_STARTED' || evaluationStatus === 'INITIATED'}
-          onChange={event => {
-            sessionStorage.setItem(draftKey, event.target.value);
-            setReviewDraft(event.target.value);
-            setReviewMessage('');
-          }} />
-        <div className="form-actions">
-          <button type="button" className="submit-button" onClick={saveReviews}
-            disabled={!user || !reviewsChanged || savingReviews || onboardingLoading || evaluationStatus === 'NOT_STARTED' || evaluationStatus === 'INITIATED'}>
-            {savingReviews ? 'Saving…' : 'Save reviews'}
-          </button>
-        </div>
-        <p role="status">{!user ? 'Connect an account below to save reviews. Your draft stays in this tab.' :
-          reviewMessage || (reviewsChanged ? 'Save changes before starting evaluation.' : '')}</p>
-      </div>
+
 
       {isAuthenticated && user && !user.onboarded && (
         <div className="evaluation-start-card">
@@ -2133,6 +2110,31 @@ const ConnectForm = () => {
         <p>
           <strong>Note:</strong> Sign in first, then connect additional providers to the same account.
         </p>
+      </div>
+
+      <div className="addresses-form">
+        <h3><label htmlFor="review-urls">Third-party reviews (optional)</label></h3>
+        <p id="review-help" className="addresses-form-note">
+          Add public HTTPS links to independent reviews of your work, one per line.
+          Reviews can raise or lower your rating. We may also read pages linked directly from each review. Use HTML or plain text pages.
+          Remove a line and save to delete a review.
+        </p>
+        <textarea id="review-urls" aria-describedby="review-help" rows={4} spellCheck={false}
+          placeholder="https://example.org/review" value={reviewText}
+          disabled={savingReviews || onboardingLoading || evaluationStatus === 'NOT_STARTED' || evaluationStatus === 'INITIATED'}
+          onChange={event => {
+            sessionStorage.setItem(draftKey, event.target.value);
+            setReviewDraft(event.target.value);
+            setReviewMessage('');
+          }} />
+        <div className="form-actions">
+          <button type="button" className="submit-button" onClick={saveReviews}
+            disabled={!user || !reviewsChanged || savingReviews || onboardingLoading || evaluationStatus === 'NOT_STARTED' || evaluationStatus === 'INITIATED'}>
+            {savingReviews ? 'Saving…' : 'Save reviews'}
+          </button>
+        </div>
+        <p role="status">{!user ? 'Connect an account below to save reviews. Your draft stays in this tab.' :
+          reviewMessage || (reviewsChanged ? 'Save changes before starting evaluation.' : '')}</p>
       </div>
 
     </div>

@@ -448,13 +448,8 @@ router.post('/register/email', emailRateLimit, async (req, res): Promise<void> =
       include: { user: true }
     });
 
-    if (existingUserEmail && existingUserEmail.verified && (!currentUserId || existingUserEmail.userId !== currentUserId)) {
-      res.status(400).json({ error: 'Email is already registered and verified' });
-      return;
-    }
-
     if (existingUserEmail && currentUserId && existingUserEmail.userId !== currentUserId) {
-      res.status(400).json({ error: 'Email is already attached to another account' });
+      res.status(400).json({ error: 'Sign out first to sign in to the account that owns this email.' });
       return;
     }
 
@@ -487,7 +482,7 @@ router.post('/register/email', emailRateLimit, async (req, res): Promise<void> =
       });
     } else {
       if (existingUserEmail) {
-        user = await syncPrimaryEmail(prisma, existingUserEmail.userId);
+        user = existingUserEmail.user;
       } else {
         user = await prisma.$transaction(async (tx) => {
           const createdUser = await tx.user.create({
@@ -534,13 +529,8 @@ router.post('/register/email', emailRateLimit, async (req, res): Promise<void> =
       return;
     }
 
-    const responseMessage = 'Registration successful. Please check your email to verify your account.';
-
-    res.json({
-      message: responseMessage,
-      user,
-      requiresVerification
-    });
+    // Do not reveal an account or issue a session until the link is redeemed.
+    res.json({ message: 'Check your email for a sign-in link.', requiresVerification: true });
   } catch (error: any) {
     console.error('Email registration error:', error);
     res.status(500).json({ error: 'Failed to register with email' });
@@ -799,19 +789,47 @@ function getOAuthAuthorizationUrl(provider: OAuthProvider, state: string): strin
   return null;
 }
 
-function sendOAuthPopupMessage(res: express.Response, payload: unknown, status = 200): void {
-  const frontendOrigin = new URL(process.env.FRONTEND_URL || 'http://localhost:5173').origin;
-  const serializedPayload = JSON.stringify(payload).replace(/[<>&\u2028\u2029]/g, character => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`);
-  res.status(status);
-  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+const oauthTicketCookie = process.env.NODE_ENV === 'production' ? '__Host-sciward_ticket' : 'sciward_ticket';
+const ticketOptions = { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax' as const, path: '/' };
+
+function returnToConnect(res: express.Response, provider: OAuthProvider | null, error?: string) {
+  const target = new URL('/connect', process.env.FRONTEND_URL || 'http://localhost:5173');
+  if (provider) target.searchParams.set('oauth', provider);
+  if (error) target.searchParams.set('oauthError', error);
   res.setHeader('Cache-Control', 'no-store');
-  // The callback is loaded after a cross-origin provider redirect. Helmet's
-  // global same-origin-allow-popups policy can move it into a new browsing
-  // context group, clearing window.opener before the result is posted back.
-  res.setHeader('Cross-Origin-Opener-Policy', 'unsafe-none');
-  res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'");
-  res.send(`<!doctype html><meta charset="utf-8"><title>OAuth result</title><script>if(window.opener){window.opener.postMessage(${serializedPayload},${JSON.stringify(frontendOrigin)});}window.close();</script>`);
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.redirect(303, target.href);
 }
+
+// Rotate the short-lived, non-bearer ticket atomically. A replay cannot create a session.
+router.post('/oauth/:provider/finish', oauthRateLimit, async (req, res): Promise<void> => {
+  const provider = getOAuthProvider(req.params.provider);
+  const origin = new URL(process.env.FRONTEND_URL || 'http://localhost:5173').origin;
+  if (!provider || req.get('origin') !== origin) {
+    res.status(403).json({ error: 'Invalid sign-in origin or provider.' });
+    return;
+  }
+  const ticket = getCookie(req, oauthTicketCookie);
+  res.setHeader('Cache-Control', 'no-store');
+  res.clearCookie(oauthTicketCookie, ticketOptions);
+  const token = createOpaqueToken();
+  const expiresAt = new Date(Date.now() + 7 * 86400000);
+  const session = ticket && await prisma.session.updateMany({
+    where: {
+      token: 'oauth:' + hashOpaqueToken(provider + ':' + ticket),
+      expiresAt: { gt: new Date() }, user: { isDeleted: false },
+    },
+    data: { token: hashOpaqueToken(token), expiresAt },
+  });
+  if (!session || !session.count) {
+    res.status(401).json({ error: 'Sign-in expired. Allow cookies and try again.' });
+    return;
+  }
+  const result = await prisma.session.findUniqueOrThrow({
+    where: { token: hashOpaqueToken(token) }, select: { user: { include: userWithEmailsInclude } },
+  });
+  res.json({ user: result.user, session: { token, expiresAt } });
+});
 
 router.post('/oauth/:provider/start', oauthRateLimit, async (req, res): Promise<void> => {
   const provider = getOAuthProvider(req.params.provider);
@@ -843,8 +861,7 @@ router.post('/oauth/:provider/start', oauthRateLimit, async (req, res): Promise<
   res.json({ authorizationUrl });
 });
 
-// OAuth providers redirect here. The response sends credentials directly to the
-// exact configured frontend origin; provider codes and bearer tokens never enter URLs.
+// Return to the same tab without putting session credentials in the redirect URL.
 router.get('/:provider/callback', async (req, res): Promise<void> => {
   const provider = getOAuthProvider(req.params.provider);
   const code = typeof req.query.code === 'string' ? req.query.code : '';
@@ -854,7 +871,7 @@ router.get('/:provider/callback', async (req, res): Promise<void> => {
 
   try {
     if (!provider || !code || code.length > 4096 || !state || !stateSecret) {
-      sendOAuthPopupMessage(res, { type: 'OAUTH_ERROR', provider: provider || req.params.provider, error: 'Invalid OAuth callback' }, 400);
+      returnToConnect(res, provider, 'cancelled');
       return;
     }
 
@@ -866,7 +883,7 @@ router.get('/:provider/callback', async (req, res): Promise<void> => {
       statePayload.expiresAt < Date.now() ||
       !timingSafeEqualString(statePayload.nonce, stateCookie)
     ) {
-      sendOAuthPopupMessage(res, { type: 'OAUTH_ERROR', provider, error: 'OAuth state validation failed' }, 401);
+      returnToConnect(res, provider, 'state');
       return;
     }
 
@@ -885,20 +902,20 @@ router.get('/:provider/callback', async (req, res): Promise<void> => {
     }
 
     const user = await findOrCreateUser(userData, currentUserId);
-    const session = await createSession(user.id);
-    sendOAuthPopupMessage(res, {
-      type: 'OAUTH_SUCCESS',
-      provider,
-      authData: { user, session: { token: session.token, expiresAt: session.expiresAt } }
+    if (user.isDeleted) throw new Error('Account unavailable');
+    const ticket = createOpaqueToken();
+    await prisma.session.create({
+      data: {
+        userId: user.id, token: 'oauth:' + hashOpaqueToken(provider + ':' + ticket),
+        expiresAt: new Date(Date.now() + 120000),
+      },
     });
+    res.cookie(oauthTicketCookie, ticket, { ...ticketOptions, maxAge: 120000 });
+    returnToConnect(res, provider);
   } catch (error) {
-    console.error(`${provider || 'unknown'} OAuth callback failed:`, error instanceof Error ? error.message : error);
-    const isConflict = error instanceof IdentityConflictError;
-    sendOAuthPopupMessage(
-      res,
-      { type: 'OAUTH_ERROR', provider: provider || req.params.provider, error: isConflict ? error.message : 'OAuth authentication failed' },
-      isConflict ? 409 : 502
-    );
+    console.error('OAuth callback failed:', error instanceof Error ? error.message : error);
+    returnToConnect(res, provider, error instanceof IdentityConflictError
+      ? (error.message.startsWith('Sign in with') ? 'legacy' : 'conflict') : 'failed');
   }
 });
 

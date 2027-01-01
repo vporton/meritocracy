@@ -11,7 +11,7 @@ import './ConnectForm.css';
 import Canonical from './Canonical';
 import { Helmet } from 'react-helmet-async';
 import { hasReownWalletModal } from '../config/wagmi';
-import { getApiOrigin, getFrontendOrigin } from '../config/origins';
+import { getFrontendOrigin } from '../config/origins';
 import { trackAnalyticsEvent } from '../utils/analytics';
 
 interface ConnectStatus {
@@ -26,21 +26,6 @@ interface DisplayProvider {
   isBlockchain: boolean;
 }
 
-interface MessageEvent {
-  origin: string;
-  data: {
-    type: string;
-    provider: string;
-    authData?: {
-      user: User;
-      session: {
-        token: string;
-        expiresAt: string;
-      };
-    };
-    error?: string;
-  };
-}
 
 interface SolanaPublicKey {
   toBase58(): string;
@@ -428,11 +413,26 @@ const ConnectForm = () => {
   const evaluationUserId = user?.id;
   const needsEvaluation = isAuthenticated && !!evaluationUserId && !user?.onboarded;
   const evaluationStatus = evaluation?.status;
-  const [reviewDraft, setReviewDraft] = useState<{ userId: number; text: string }>();
+  const [reviewDraft, setReviewDraft] = useState<string>();
+  const draftKey = 'sciward.reviewDraft.' + (user?.id ?? 'guest');
+  useEffect(() => {
+    const draft = sessionStorage.getItem(draftKey);
+    const guest = sessionStorage.getItem('sciward.reviewDraft.guest');
+    if (user && guest) {
+      const combined = [...new Set([draft ?? user.reviewUrls?.join('\n') ?? '', guest]
+        .join('\n').split('\n').map(line => line.trim()).filter(Boolean))].join('\n');
+      sessionStorage.setItem(draftKey, combined);
+      sessionStorage.removeItem('sciward.reviewDraft.guest');
+      setReviewDraft(combined);
+    } else {
+      setReviewDraft(draft ?? undefined);
+    }
+    setReviewMessage('');
+  }, [draftKey]);
   const [savingReviews, setSavingReviews] = useState(false);
   const [reviewMessage, setReviewMessage] = useState('');
   const savedReviews = user?.reviewUrls?.join('\n') ?? '';
-  const reviewText = reviewDraft && reviewDraft.userId === user?.id ? reviewDraft.text : savedReviews;
+  const reviewText = reviewDraft ?? savedReviews;
   const reviewsChanged = reviewText !== savedReviews;
   const saveReviews = async () => {
     setSavingReviews(true);
@@ -441,6 +441,7 @@ const ConnectForm = () => {
       const reviewUrls = reviewText.split('\n').map(line => line.trim()).filter(Boolean);
       await api.put('/api/evaluation/reviews', { reviewUrls });
       await refreshUser();
+      sessionStorage.removeItem(draftKey);
       setReviewDraft(undefined);
       setReviewMessage('Reviews saved.');
     } catch (error: any) {
@@ -1024,94 +1025,41 @@ const ConnectForm = () => {
     if (!reverify && isProviderConnected(provider)) {
       return handleDisconnect(provider);
     }
-    // Open synchronously so browser popup protection does not block the window
-    // while the server creates a signed, cookie-bound OAuth state.
-    const popup = window.open('about:blank', `${provider}_oauth`, 'width=600,height=600,scrollbars=yes,resizable=yes');
-
-    if (!popup) {
-      alert('Popup was blocked. Please allow popups for this site.');
-      return;
-    }
-
+    setConnectStatus(prev => ({ ...prev, [provider]: 'processing', error: undefined }));
     try {
       const { data } = await authApi.startOAuth(provider);
-      popup.location.href = data.authorizationUrl;
+      window.location.assign(data.authorizationUrl);
     } catch (error: any) {
-      popup.close();
-      setConnectStatus(prev => ({
-        ...prev,
-        [provider]: 'error',
-        error: error.response?.data?.error || 'OAuth is not configured'
-      }));
+      setConnectStatus(prev => ({ ...prev, [provider]: 'error',
+        error: error.response?.data?.error || 'Could not start sign-in. Please try again.' }));
+    }
+  };
+
+  const finishingOAuth = useRef(false);
+  useEffect(() => {
+    const provider = searchParams.get('oauth');
+    if (!provider || !['github', 'orcid', 'bitbucket', 'gitlab'].includes(provider) || finishingOAuth.current) return;
+    finishingOAuth.current = true;
+    const failure = searchParams.get('oauthError');
+    navigate('/connect', { replace: true });
+    const messages: Record<string, string> = {
+      cancelled: 'Sign-in was cancelled or the provider did not return a code.',
+      state: 'Sign-in expired. Allow cookies and try again in this tab.',
+      legacy: 'Sign in with your existing email or another linked account, then verify GitHub.',
+      conflict: 'This identity belongs to another account. Sign out first to use it.',
+    };
+    if (failure) {
+      setConnectStatus({ [provider]: 'error', error: Object.prototype.hasOwnProperty.call(messages, failure) ? messages[failure] : 'Provider sign-in failed.' });
       return;
     }
-
-    // Track if we've received a proper response (to avoid race condition)
-    let hasReceivedResponse = false;
-
-    // Listen for the OAuth callback
-    const checkClosed = setInterval(() => {
-      if (popup.closed) {
-        console.log(`${provider} popup closed. hasReceivedResponse:`, hasReceivedResponse);
-        clearInterval(checkClosed);
-        // Only mark as cancelled if we didn't receive a proper response
-        if (!hasReceivedResponse) {
-          console.log(`${provider} marked as cancelled - no response received`);
-          setConnectStatus(prev => ({ ...prev, [provider]: 'cancelled' }));
-        }
-      }
-    }, 1000);
-
-    // Handle the OAuth callback message
-    const handleMessage = async (event: MessageEvent) => {
-      if (event.origin !== getApiOrigin() || event.source !== popup) {
-        return;
-      }
-
-      // Only process OAuth-related messages, ignore other messages (like MetaMask)
-      if (!event.data || typeof event.data !== 'object' || !event.data.type) {
-        return;
-      }
-
-      if (event.data.type === 'OAUTH_SUCCESS' && event.data.provider === provider) {
-        hasReceivedResponse = true;
-        clearInterval(checkClosed);
-        // Don't close popup here - let the popup close itself
-
-        try {
-          setConnectStatus(prev => ({ ...prev, [provider]: 'success' }));
-
-          // The backend already handled authentication, just update the frontend state
-          const { user, session } = event.data.authData!;
-
-          // Update AuthContext with the new user and session
-          updateAuthData(user, session.token);
-
-          // Reset status after a short delay to allow connecting more accounts
-          // Use a longer delay to ensure React state has updated
-          setTimeout(() => {
-            setConnectStatus(prev => {
-              const { [provider]: _, ...rest } = prev;
-              return rest;
-            });
-          }, 2000);
-        } catch (error: any) {
-          console.error(`Error in OAuth success handler for ${provider}:`, error);
-          setConnectStatus(prev => ({ ...prev, [provider]: 'error', error: error.message }));
-        }
-
-        window.removeEventListener('message', handleMessage as any);
-      } else if (event.data.type === 'OAUTH_ERROR' && event.data.provider === provider) {
-        hasReceivedResponse = true;
-        clearInterval(checkClosed);
-        // Don't close popup here - let the popup close itself
-        setConnectStatus(prev => ({ ...prev, [provider]: 'error', error: event.data.error }));
-        window.removeEventListener('message', handleMessage as any);
-      }
-    };
-
-    window.addEventListener('message', handleMessage as any);
-  };
+    setConnectStatus({ [provider]: 'processing' });
+    void authApi.finishOAuth(provider).then(({ data }) => {
+      updateAuthData(data.user, data.session.token);
+      setConnectStatus({});
+    }).catch(error => {
+      setConnectStatus({ [provider]: 'error', error: error.response?.data?.error || 'Could not finish sign-in.' });
+    });
+  }, [navigate, searchParams, updateAuthData]);
 
   // Auto-initiate Receiver KYC if token is present
   useEffect(() => {
@@ -1270,7 +1218,7 @@ const ConnectForm = () => {
     }
 
     try {
-      setConnectStatus(prev => ({ ...prev, email: 'connecting' }));
+      setConnectStatus(prev => ({ ...prev, email: 'connecting', error: undefined }));
 
       const result = await registerEmail(emailForm.email.trim(), emailForm.name.trim() || undefined);
 
@@ -1324,7 +1272,7 @@ const ConnectForm = () => {
 
   const handleEmailResend = async (email: string) => {
     try {
-      setConnectStatus(prev => ({ ...prev, email: 'connecting' }));
+      setConnectStatus(prev => ({ ...prev, email: 'connecting', error: undefined }));
       const result = await resendVerification(email);
       if (!result.success) {
         throw new Error(result.error || 'Failed to resend verification email');
@@ -1738,30 +1686,32 @@ const ConnectForm = () => {
       {renderConnectedStatus()}
       {renderVotingPleaPreference()}
 
-      {isAuthenticated && user && (
-        <div className="addresses-form">
-          <h3><label htmlFor="review-urls">Third-party reviews (optional)</label></h3>
-          <p id="review-help" className="addresses-form-note">
-            Add public HTTPS links to independent reviews of your work, one per line.
-            Reviews can raise or lower your rating. We may also read pages linked directly from each review. Use HTML or plain text pages.
-            Remove a line and save to delete a review.
-          </p>
-          <textarea id="review-urls" aria-describedby="review-help" rows={4} spellCheck={false}
-            placeholder="https://example.org/review" value={reviewText}
-            disabled={savingReviews || onboardingLoading || evaluationStatus === 'NOT_STARTED' || evaluationStatus === 'INITIATED'}
-            onChange={event => {
-              setReviewDraft({ userId: user.id, text: event.target.value });
-              setReviewMessage('');
-            }} />
-          <div className="form-actions">
-            <button type="button" className="submit-button" onClick={saveReviews}
-              disabled={!reviewsChanged || savingReviews || onboardingLoading || evaluationStatus === 'NOT_STARTED' || evaluationStatus === 'INITIATED'}>
-              {savingReviews ? 'Saving…' : 'Save reviews'}
-            </button>
-          </div>
-          <p role="status">{reviewMessage || (reviewsChanged ? 'Save changes before starting evaluation.' : '')}</p>
+      {connectStatus.error && <p role="alert" className="error-message">{connectStatus.error}</p>}
+      {connectStatus.email === 'verification-sent' && <p role="status">Check your email for a one-time sign-in link.</p>}
+      <div className="addresses-form">
+        <h3><label htmlFor="review-urls">Third-party reviews (optional)</label></h3>
+        <p id="review-help" className="addresses-form-note">
+          Add public HTTPS links to independent reviews of your work, one per line.
+          Reviews can raise or lower your rating. We may also read pages linked directly from each review. Use HTML or plain text pages.
+          Remove a line and save to delete a review.
+        </p>
+        <textarea id="review-urls" aria-describedby="review-help" rows={4} spellCheck={false}
+          placeholder="https://example.org/review" value={reviewText}
+          disabled={savingReviews || onboardingLoading || evaluationStatus === 'NOT_STARTED' || evaluationStatus === 'INITIATED'}
+          onChange={event => {
+            sessionStorage.setItem(draftKey, event.target.value);
+            setReviewDraft(event.target.value);
+            setReviewMessage('');
+          }} />
+        <div className="form-actions">
+          <button type="button" className="submit-button" onClick={saveReviews}
+            disabled={!user || !reviewsChanged || savingReviews || onboardingLoading || evaluationStatus === 'NOT_STARTED' || evaluationStatus === 'INITIATED'}>
+            {savingReviews ? 'Saving…' : 'Save reviews'}
+          </button>
         </div>
-      )}
+        <p role="status">{!user ? 'Connect an account below to save reviews. Your draft stays in this tab.' :
+          reviewMessage || (reviewsChanged ? 'Save changes before starting evaluation.' : '')}</p>
+      </div>
 
       {isAuthenticated && user && !user.onboarded && (
         <div className="evaluation-start-card">
@@ -2159,7 +2109,7 @@ const ConnectForm = () => {
 
       <div className="connect-info">
         <p>
-          <strong>Note:</strong> If you have accounts on multiple platforms, they will be automatically merged into one account.
+          <strong>Note:</strong> Sign in first, then connect additional providers to the same account.
         </p>
       </div>
 

@@ -255,7 +255,7 @@ export const postsApi = {
 export const authApi = {
   login: (provider: string, userData: AuthData): Promise<AxiosResponse<{ user: User; session: { token: string; expiresAt: string } }>> =>
     api.post(`/api/auth/login/${provider}`, userData),
-  registerEmail: (email: string, name?: string): Promise<AxiosResponse<{ message: string; user: User; session?: { token: string; expiresAt: string }; requiresVerification?: boolean }>> =>
+  registerEmail: (email: string, name?: string): Promise<AxiosResponse<{ message: string; user?: User; session?: { token: string; expiresAt: string }; requiresVerification?: boolean }>> =>
     api.post('/api/auth/register/email', { email, name }),
   verifyEmail: (token: string): Promise<AxiosResponse<{ message: string; user: User; session: { token: string; expiresAt: string } }>> =>
     api.post('/api/auth/verify/email', { token }),
@@ -269,6 +269,8 @@ export const authApi = {
     api.post('/api/auth/challenge/ethereum', { ethereumAddress }),
   startOAuth: (provider: string): Promise<AxiosResponse<{ authorizationUrl: string }>> =>
     api.post(`/api/auth/oauth/${provider}/start`, {}, { withCredentials: true }),
+  finishOAuth: (provider: string): Promise<AxiosResponse<{ user: User; session: { token: string } }>> =>
+    api.post(`/api/auth/oauth/${provider}/finish`, {}, { withCredentials: true }),
   cleanupSessions: (): Promise<AxiosResponse<{ message: string; deletedCount: number }>> => api.delete('/api/auth/sessions/cleanup'),
   // KYC API
   initiateKyc: (kycToken?: string): Promise<AxiosResponse<{ url: string | null; sessionId: string | null; session?: { token: string; expiresAt: string }; user?: User; skipped?: boolean; message?: string }>> =>

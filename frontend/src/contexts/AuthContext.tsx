@@ -64,20 +64,22 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
 
   // Check if user is authenticated on app start
   useEffect(() => {
+    let active = true;
     const checkAuth = async () => {
       if (token) {
         try {
           const response = await axios.get(`${API_BASE_URL}/api/auth/me`);
-          setUser(response.data.user);
+          if (active) setUser(response.data.user);
         } catch (error) {
           console.error('Authentication check failed:', error);
-          logout();
+          if (active) logout();
         }
       }
       setIsLoading(false);
     };
 
     checkAuth();
+    return () => { active = false; };
   }, [token, API_BASE_URL]);
 
   const login = useCallback(async (authData: AuthData, provider: string) => {
@@ -184,12 +186,12 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
 
       console.log('Email registration response:', { message, requiresVerification });
 
-      if (session) {
+      if (session && userData) {
         setUser(userData);
         setToken(session.token);
         localStorage.setItem('authToken', session.token);
         notifyAuthSync();
-      } else if (localStorage.getItem('authToken')) {
+      } else if (userData && localStorage.getItem('authToken')) {
         // An already-authenticated user may be attaching an additional email.
         setUser(userData);
         notifyAuthSync();

@@ -169,11 +169,11 @@ If you think this is wrong, you can revisit your connected accounts and try agai
       const mailOptions = {
         from: `"SciWard Platform" <${senderEmail}>`,
         to: normalizedEmail,
-        subject: 'Verify Your Email Address - SciWard Platform',
+        subject: 'Sign in to SciWard',
         html: `
           <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
             <h2 style="color: #333;">Welcome to SciWard Platform!</h2>
-            <p>Thank you for connecting your email address. To complete the verification process, please click the button below:</p>
+            <p>Use the button below to confirm your email and sign in to SciWard.</p>
             
             <div style="text-align: center; margin: 30px 0;">
               <a href="${verificationUrl}" 
@@ -198,7 +198,7 @@ If you think this is wrong, you can revisit your connected accounts and try agai
         text: `
           Welcome to SciWard Platform!
           
-          Thank you for connecting your email address. To complete the verification process, please visit the following link:
+          Use this link to confirm your email and sign in to SciWard:
           
           ${verificationUrl}
           
@@ -273,18 +273,12 @@ If you think this is wrong, you can revisit your connected accounts and try agai
           return false;
         }
 
-        await tx.userEmail.upsert({
-          where: { email: verificationToken.email },
-          update: {
-            verified: true,
-            userId: verificationToken.userId
-          },
-          create: {
-            email: verificationToken.email,
-            verified: true,
-            userId: verificationToken.userId
-          }
+        // A link issued before an address was removed or reassigned cannot reclaim it.
+        const owner = await tx.userEmail.updateMany({
+          where: { email: verificationToken.email, userId: verificationToken.userId },
+          data: { verified: true }
         });
+        if (owner.count !== 1) return false;
 
         await syncPrimaryEmail(tx, verificationToken.userId);
         return true;

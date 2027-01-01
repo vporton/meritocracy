@@ -36,9 +36,9 @@ const VerifyEmail = () => {
         if (result.success) {
           setStatus('success');
           setMessage('Your email has been verified successfully!');
-          // Redirect to home page after 3 seconds
+          // Return to the connection form after 3 seconds
           setTimeout(() => {
-            navigate('/');
+            navigate('/connect', { replace: true });
           }, 3000);
         } else {
           setStatus('error');

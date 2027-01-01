@@ -97,6 +97,12 @@ interface UserData {
   residenceCountry?: string;
 }
 
+class GitHubSignInError extends Error {
+  constructor(readonly reason: 'github-config' | 'github-code' | 'github-profile' | 'github-token') {
+    super(reason);
+  }
+}
+
 class IdentityConflictError extends Error {
   constructor(message = 'This verified identity is already linked to another account') {
     super(message);
@@ -561,6 +567,20 @@ router.post('/verify/email', emailRateLimit, async (req, res): Promise<void> => 
       res.status(400).json({ error: 'User account is unavailable' });
       return;
     }
+    const pending = getCookie(req, pendingGitHubCookie);
+    const secret = getOAuthStateSecret();
+    if (pending) res.clearCookie(pendingGitHubCookie, ticketOptions);
+    if (pending && secret && user.githubHandle && !user.githubAccountId) {
+      const [githubId, expires, signature] = pending.split('.');
+      if (/^[1-9]\d*$/.test(githubId) && Number(expires) > Date.now() &&
+          timingSafeEqualString(signature, githubProof(secret, user.id, user.githubHandle, githubId, hashOpaqueToken(token), expires))) {
+        const update = await prisma.user.updateMany({
+          where: { id: user.id, isDeleted: false, githubHandle: user.githubHandle, githubAccountId: null },
+          data: { githubAccountId: githubId },
+        });
+        if (update.count) user.githubAccountId = githubId;
+      }
+    }
     const session = await createSession(user.id);
 
     res.json({
@@ -789,6 +809,16 @@ function getOAuthAuthorizationUrl(provider: OAuthProvider, state: string): strin
   return null;
 }
 
+const pendingGitHubCookie = process.env.NODE_ENV === 'production' ? '__Host-sciward_github' : 'sciward_github';
+
+// A pending link is valid only in the browser that completed GitHub OAuth,
+// for the same account, handle and one-time email proof. It cannot sign in.
+function githubProof(secret: string, userId: number, handle: string, githubId: string, emailHash: string, expires: string) {
+  return crypto.createHmac('sha256', secret)
+    .update(JSON.stringify(['github-link', userId, handle, githubId, emailHash, expires]))
+    .digest('base64url');
+}
+
 const oauthTicketCookie = process.env.NODE_ENV === 'production' ? '__Host-sciward_ticket' : 'sciward_ticket';
 const ticketOptions = { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax' as const, path: '/' };
 
@@ -901,6 +931,42 @@ router.get('/:provider/callback', async (req, res): Promise<void> => {
       if (!currentUser || currentUser.isDeleted) currentUserId = null;
     }
 
+    // A returning GitHub user may predate numeric account IDs. A recycled
+    // username must never grant access. Send proof to the original owner only.
+    if (provider === 'github' && currentUserId === null && userData.githubHandle && userData.githubAccountId) {
+      const legacy = await prisma.user.findUnique({
+        where: { githubHandle: userData.githubHandle },
+        select: {
+          id: true, githubAccountId: true, isDeleted: true,
+          emails: { where: { verified: true }, orderBy: { createdAt: 'asc' }, take: 1, select: { email: true } },
+        },
+      });
+      if (legacy && !legacy.githubAccountId && !legacy.isDeleted) {
+        const other = await prisma.user.findUnique({ where: { githubAccountId: userData.githubAccountId }, select: { id: true } });
+        if (other) throw new IdentityConflictError();
+        const email = legacy.emails[0]?.email;
+        if (!email) return returnToConnect(res, provider, 'legacy');
+        const pending = await prisma.emailVerificationToken.findFirst({
+          where: {
+            userId: legacy.id, email, used: false, expiresAt: { gt: new Date() },
+            createdAt: { gte: new Date(Date.now() - 60000) },
+          },
+          select: { token: true }, orderBy: { createdAt: 'desc' },
+        });
+        let emailHash = pending?.token;
+        if (!emailHash) {
+          const token = EmailService.generateVerificationToken();
+          if (!await EmailService.sendVerificationEmail(email, token, legacy.id)) return returnToConnect(res, provider, 'legacy');
+          emailHash = hashOpaqueToken(token);
+        }
+        const maxAge = 15 * 60_000;
+        const expires = String(Date.now() + maxAge);
+        const signature = githubProof(stateSecret, legacy.id, userData.githubHandle, userData.githubAccountId, emailHash, expires);
+        res.cookie(pendingGitHubCookie, [userData.githubAccountId, expires, signature].join('.'), { ...ticketOptions, maxAge });
+        return returnToConnect(res, provider, 'check-email');
+      }
+    }
+
     const user = await findOrCreateUser(userData, currentUserId);
     if (user.isDeleted) throw new Error('Account unavailable');
     const ticket = createOpaqueToken();
@@ -914,6 +980,10 @@ router.get('/:provider/callback', async (req, res): Promise<void> => {
     returnToConnect(res, provider);
   } catch (error) {
     console.error('OAuth callback failed:', error instanceof Error ? error.message : error);
+    if (error instanceof GitHubSignInError) {
+      returnToConnect(res, provider, error.reason);
+      return;
+    }
     returnToConnect(res, provider, error instanceof IdentityConflictError
       ? (error.message.startsWith('Sign in with') ? 'legacy' : 'conflict') : 'failed');
   }
@@ -921,6 +991,7 @@ router.get('/:provider/callback', async (req, res): Promise<void> => {
 
 // OAuth handler functions
 async function handleGitHubOAuth(code: string): Promise<UserData> {
+  if (!process.env.GITHUB_CLIENT_SECRET) throw new GitHubSignInError('github-config');
   const requestBody = {
     client_id: process.env.GITHUB_CLIENT_ID!,
     client_secret: process.env.GITHUB_CLIENT_SECRET!,
@@ -933,14 +1004,14 @@ async function handleGitHubOAuth(code: string): Promise<UserData> {
     method: 'POST',
     headers: {
       'Accept': 'application/json',
-      'Content-Type': 'application/json',
+      'Content-Type': 'application/x-www-form-urlencoded',
     },
-    body: JSON.stringify(requestBody),
+    body: new URLSearchParams(requestBody),
   });
 
   const responseText = await tokenResponse.text();
   if (!tokenResponse.ok) {
-    throw new Error(`GitHub token exchange failed with status ${tokenResponse.status}`);
+    throw new GitHubSignInError('github-token');
   }
 
   let tokenData: any;
@@ -951,7 +1022,8 @@ async function handleGitHubOAuth(code: string): Promise<UserData> {
   }
 
   if (tokenData.error) {
-    throw new Error('GitHub rejected the OAuth code');
+    throw new GitHubSignInError(['incorrect_client_credentials', 'redirect_uri_mismatch'].includes(tokenData.error)
+      ? 'github-config' : 'github-code');
   }
 
   if (typeof tokenData.access_token !== 'string') {
@@ -959,12 +1031,14 @@ async function handleGitHubOAuth(code: string): Promise<UserData> {
   }
   const userResponse = await fetch('https://api.github.com/user', {
     headers: {
+      'User-Agent': 'SciWard',
+      'Accept': 'application/vnd.github+json',
       'Authorization': `Bearer ${tokenData.access_token}`,
     },
   });
 
   if (!userResponse.ok) {
-    throw new Error(`GitHub user lookup failed with status ${userResponse.status}`);
+    throw new GitHubSignInError('github-profile');
   }
 
   const userData: any = await userResponse.json();

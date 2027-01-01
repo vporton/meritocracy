@@ -1045,9 +1045,17 @@ const ConnectForm = () => {
     const messages: Record<string, string> = {
       cancelled: 'Sign-in was cancelled or the provider did not return a code.',
       state: 'Sign-in expired. Allow cookies and try again in this tab.',
-      legacy: 'Sign in with your existing email or another linked account, then verify GitHub.',
+      legacy: 'This GitHub connection needs one-time verification. Sign in with another linked account, then select Verify GitHub.',
+      'github-config': 'SciWard could not authenticate its GitHub app. Please report this configuration error.',
+      'github-code': 'GitHub rejected the sign-in code. Start a fresh sign-in in this tab.',
+      'github-token': 'The GitHub token service did not complete sign-in. Please try later.',
+      'github-profile': 'GitHub could not return your profile. Please check your GitHub app authorization.',
       conflict: 'This identity belongs to another account. Sign out first to use it.',
     };
+    if (provider === 'github' && failure === 'check-email') {
+      setConnectStatus({ github: 'verification-sent' });
+      return;
+    }
     if (failure) {
       setConnectStatus({ [provider]: 'error', error: Object.prototype.hasOwnProperty.call(messages, failure) ? messages[failure] : 'Provider sign-in failed.' });
       return;
@@ -1507,7 +1515,12 @@ const ConnectForm = () => {
     return isConnected;
   };
 
+  const needsGitHubVerification = !!user?.githubHandle && !user.githubAccountId;
+
   const getButtonText = (provider: string): string => {
+    if (provider === 'github' && needsGitHubVerification && !['processing', 'disconnecting'].includes(connectStatus.github ?? '')) {
+      return 'Verify GitHub';
+    }
     const status = connectStatus[provider];
     const isConnected = isProviderConnected(provider);
 
@@ -1686,6 +1699,13 @@ const ConnectForm = () => {
       {renderConnectedStatus()}
       {renderVotingPleaPreference()}
 
+      {needsGitHubVerification && (
+        <p role="status">Select Verify GitHub below to confirm @{user?.githubHandle} for future sign-ins.</p>
+      )}
+      {connectStatus.github === 'verification-sent' && !user && (
+        <p role="status">Open the link sent to your verified SciWard email in this browser within 15 minutes
+          to finish linking GitHub. After that, either GitHub or email will sign you in.</p>
+      )}
       {connectStatus.error && <p role="alert" className="error-message">{connectStatus.error}</p>}
       {connectStatus.email === 'verification-sent' && <p role="status">Check your email for a one-time sign-in link.</p>}
       <div className="addresses-form">
@@ -1816,15 +1836,17 @@ const ConnectForm = () => {
         {/* GitHub Connect */}
         <button
           className={getButtonClass('github')}
-          onClick={() => handleOAuthConnect('github')}
+          onClick={() => handleOAuthConnect('github', needsGitHubVerification)}
           disabled={isLoading || connectStatus.github === 'processing' || connectStatus.github === 'disconnecting'}
         >
           <img src="/github-mark.svg" alt="GitHub" className="connect-icon github-logo" />
           {getButtonText('github')}
         </button>
-        {user?.githubHandle && !user.githubAccountId && (
-          <button type="button" className="connect-button" onClick={() => handleOAuthConnect('github', true)}>
-            Verify existing GitHub account
+        {connectStatus.github === 'error' && connectStatus.error && <p className="error-message">{connectStatus.error}</p>}
+        {needsGitHubVerification && (
+          <button type="button" className="cancel-button" disabled={isLoading || connectStatus.github === 'processing' || connectStatus.github === 'disconnecting'}
+            onClick={() => handleDisconnect('github')}>
+            Disconnect GitHub
           </button>
         )}
 
@@ -2100,7 +2122,7 @@ const ConnectForm = () => {
 
       {/* Error Display */}
       {Object.entries(connectStatus).map(([provider, status]) =>
-        status === 'error' && provider !== 'addresses' && (
+        status === 'error' && provider !== 'github' && provider !== 'addresses' && (
           <div key={provider} className="error-message">
             {provider.toUpperCase()} connection failed: {connectStatus.error}
           </div>

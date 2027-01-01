@@ -365,20 +365,21 @@ test('Submitted reviews support removal, deduplication and bounded public links'
   assert.equal(pages[1].linkedFrom, url);
 });
 
-test('Optional reviews are isolated from tools and can raise or lower a valid baseline', async () => {
+test('Reviews share the verified work assessment and integrity check without extra calls', async () => {
   const reviews = [{ url: 'https://reviews.example/article', text: 'Independent analysis' }];
-  for (const [reviewScore, suspectReview, expected] of [
-    [0.0002, false, 0.0002], [0.00001, false, 0.00001], [0.0002, true, 0.0001],
-  ] as const) {
-    const { works } = providerFixture();
-    const { model, payloads } = modelFixture({ reviewScore, suspectReview });
-    const scope = works.scope(await works.snapshot(account, signal), signal);
-    const run = await model.restricted(scope, account, gdp, date, signal, reviews);
-    assert.equal(run.status, 'VALID');
-    assert.equal(run.assessment?.worthAsFractionOfGDP, expected);
-    assert.equal(run.sources.includes(reviews[0].url), !suspectReview);
-    const calls = payloads.filter(p => JSON.stringify(p.input).includes(reviews[0].url));
-    assert.equal(calls.length, suspectReview ? 1 : 2);
-    assert.ok(calls.every(p => p.tool_choice === 'none'));
+  const { works } = providerFixture();
+  const { model, payloads } = modelFixture({ a: 0.00001 });
+  const scope = works.scope(await works.snapshot(account, signal), signal);
+  const run = await model.restricted(scope, account, gdp, date, signal, reviews);
+  assert.equal(run.status, 'VALID');
+  assert.equal(run.assessment?.worthAsFractionOfGDP, 0.00001);
+  assert.ok(run.sources.includes(reviews[0].url));
+  assert.equal(payloads.length, 6);
+  assert.equal(payloads.filter(p => !p.tools?.length).length, 1);
+  for (const payload of payloads.slice(-2)) {
+    const input = JSON.stringify(payload.input);
+    assert.equal(input.split(reviews[0].url).length, 2);
+    assert.match(input, /Selected paper/);
+    assert.match(input, /README.md/);
   }
 });

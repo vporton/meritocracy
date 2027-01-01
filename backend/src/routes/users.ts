@@ -95,6 +95,41 @@ router.get('/', async (req, res): Promise<void> => {
   }
 });
 
+// GET /api/users/directory - All public users in leaderboard order
+router.get('/directory', async (req, res): Promise<void> => {
+  try {
+    const page = req.query.page === undefined ? 1 : Number(req.query.page);
+    const pageSize = req.query.pageSize === undefined ? 25 : Number(req.query.pageSize);
+    if (!Number.isSafeInteger(page) || page < 1 ||
+        !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 100 ||
+        !Number.isSafeInteger((page - 1) * pageSize)) {
+      res.status(400).json({ error: 'Invalid page or page size' });
+      return;
+    }
+    const skip = (page - 1) * pageSize;
+    const users = await prisma.user.findMany({
+      where: { isDeleted: false, shareInGDP: { not: null } },
+      select: { id: true, name: true, shareInGDP: true },
+      orderBy: [{ shareInGDP: 'desc' }, { id: 'asc' }],
+      skip,
+      take: pageSize + 1
+    });
+    const hasMore = users.length > pageSize;
+    res.json({
+      items: users.slice(0, pageSize).map((user, index) => ({
+        rank: skip + index + 1,
+        userId: user.id,
+        name: getLeaderboardDisplayName(user),
+        shareInGDP: user.shareInGDP
+      })),
+      pagination: { page, pageSize, hasMore }
+    });
+  } catch (error: any) {
+    console.error('Error fetching user directory:', error);
+    res.status(500).json({ error: 'Failed to fetch user directory' });
+  }
+});
+
 // GET /api/users/leaderboard - Get GDP share leaderboard
 router.get('/leaderboard', async (req, res): Promise<void> => {
   try {
@@ -118,9 +153,7 @@ router.get('/leaderboard', async (req, res): Promise<void> => {
         shareInGDP: true,
         // Don't include email for privacy
       },
-      orderBy: {
-        shareInGDP: 'desc'
-      },
+      orderBy: [{ shareInGDP: 'desc' }, { id: 'asc' }],
       take: limit
     });
 

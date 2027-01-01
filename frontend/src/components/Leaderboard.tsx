@@ -71,6 +71,7 @@ function Leaderboard({ limit = 100, showTop = 10 }: LeaderboardProps) {
         <h3><span aria-hidden="true">🏆</span> Internet contributors leaderboard</h3>
         <div className="error">
           <span aria-hidden="true">❌</span> {error}
+          <p><Link to="/users" className="audit-link">View all users</Link></p>
         </div>
       </div>
     )
@@ -82,6 +83,7 @@ function Leaderboard({ limit = 100, showTop = 10 }: LeaderboardProps) {
         <h3><span aria-hidden="true">🏆</span> Internet contributors leaderboard</h3>
         <div style={{ textAlign: 'center', padding: '2rem' }}>
           <p>📊 No GDP shares have been calculated yet</p>
+          <Link to="/users" className="audit-link">View all users</Link>
           <p style={{ fontSize: '0.9rem', color: '#888' }}>
             The leaderboard is visible to everyone once GDP shares are available
           </p>
@@ -143,6 +145,8 @@ function Leaderboard({ limit = 100, showTop = 10 }: LeaderboardProps) {
           </div>
         ))}
       </div>
+
+      <p style={{ textAlign: 'center', marginTop: '1rem' }}><Link to="/users" className="audit-link">View all users</Link></p>
 
       {leaderboard.length > showTop && (
         <div style={{ textAlign: 'center', marginTop: '1rem' }}>

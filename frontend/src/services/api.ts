@@ -222,8 +222,15 @@ interface UserDirectoryPage {
   };
 }
 
+interface AllUsersPage {
+  items: Array<{ rank: number; userId: number; name: string; shareInGDP: number }>;
+  pagination: { page: number; pageSize: number; hasMore: boolean };
+}
+
 // Users API
 export const usersApi = {
+  getDirectory: (page: number, pageSize = 25): Promise<AxiosResponse<AllUsersPage>> =>
+    api.get('/api/users/directory', { params: { page, pageSize } }),
   getAll: (cursor?: number, pageSize = 25): Promise<AxiosResponse<UserDirectoryPage>> =>
     api.get('/api/users', { params: { ...(cursor ? { cursor } : {}), pageSize } }),
   getById: (id: number): Promise<AxiosResponse<User>> => api.get(`/api/users/${id}`),

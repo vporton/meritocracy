@@ -56,6 +56,7 @@ const staticRoutes = new Set([
   '/ban-voting',
   '/logs',
   '/audit-log',
+  '/user-audit-logs',
   '/ban-voting/timing-plan',
   '/timing-plan',
   '/defense-panel',

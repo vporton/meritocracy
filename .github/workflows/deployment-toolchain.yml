@@ -1,0 +1,37 @@
+name: Deployment toolchain checks
+
+on:
+  pull_request:
+    branches: [main, stable]
+    paths:
+      - .github/workflows/production.yml
+      - .github/workflows/staging.yml
+      - .github/workflows/deployment-toolchain.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check deployment toolchain pins match the tested versions
+        run: |
+          for workflow in .github/workflows/{staging,production}.yml; do
+            grep -F 'uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262' "$workflow"
+            grep -F 'uses: superfly/flyctl-actions/setup-flyctl@bbcd1a56a152a17ba6a0f72011ea586b7364cbaa' "$workflow"
+            grep -F "version: '0.5.42'" "$workflow"
+          done
+      - uses: superfly/flyctl-actions/setup-flyctl@bbcd1a56a152a17ba6a0f72011ea586b7364cbaa
+        with:
+          version: '0.5.42'
+      - name: Verify CLI version without credentials or deployment
+        run: flyctl version | grep -E '(^|[[:space:]])v?0\.5\.42([[:space:]]|$)'

@@ -20,7 +20,8 @@ ENV VITE_WALLETCONNECT_PROJECT_ID=$VITE_WALLETCONNECT_PROJECT_ID
 ENV VITE_ORCID_DOMAIN=$VITE_ORCID_DOMAIN
 
 COPY . ./
-RUN npm install
+# Use the same reviewed dependency graph as the regression workflow.
+RUN npm ci --no-audit --no-fund
 RUN cd backend && npx prisma generate
 RUN npm run build
 

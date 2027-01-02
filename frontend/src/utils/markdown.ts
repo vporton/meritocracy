@@ -1,18 +1,27 @@
 function escapeHtml(value: string): string {
     return value
-        .replaceAll('&', '&amp;')
-        .replaceAll('<', '&lt;')
-        .replaceAll('>', '&gt;')
-        .replaceAll('"', '&quot;')
-        .replaceAll("'", '&#39;');
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
 }
 
-function renderMarkdownInline(text: string): string {
-    return text
-        .replace(/\[([^\]]+)]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
-        .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-        .replace(/\*([^*]+)\*/g, '<em>$1</em>')
-        .replace(/`([^`]+)`/g, '<code>$1</code>');
+function renderMarkdownInline(text: string, allowLinks = true): string {
+    // The input has already been HTML-escaped. Match source tokens once,
+    // never run Markdown replacements over generated HTML or link URLs.
+    return text.replace(
+        /`([^`]+)`|\[([^\]]+)]\((https?:\/\/[^\s)]+)\)|\*\*((?:`[^`]+`|[^*`])+)\*\*|\*((?:`[^`]+`|[^*`])+)\*/g,
+        (match, code, label, url, strong, emphasis) => {
+            if (code !== undefined) return `<code>${code}</code>`;
+            if (label !== undefined) {
+                if (!allowLinks) return match;
+                return `<a href="${url}" target="_blank" rel="noopener noreferrer">${renderMarkdownInline(label, false)}</a>`;
+            }
+            if (strong !== undefined) return `<strong>${renderMarkdownInline(strong, allowLinks)}</strong>`;
+            return `<em>${renderMarkdownInline(emphasis, allowLinks)}</em>`;
+        },
+    );
 }
 
 export function markdownToHtml(markdown: string): string {

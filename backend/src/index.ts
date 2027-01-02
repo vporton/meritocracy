@@ -11,6 +11,7 @@ import morgan from 'morgan';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { registerPrerenderedPage } from './middleware/prerenderedPage.js';
 import './db-secrets.js';
 
 import userRoutes from './routes/users.js';
@@ -175,6 +176,8 @@ app.use('/api/cleanup', cleanupRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/ban-voting', banVotingRoutes);
 app.use(calculatorPath, salaryCalculatorRoutes);
+
+if (frontendStatic) registerPrerenderedPage(app, '/users', path.join(frontendDistPath, 'users.html'), isFrontendHost);
 
 if (frontendStatic) {
   app.use((req, res, next) => {

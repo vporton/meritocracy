@@ -52,6 +52,7 @@ const googleAnalytics = (): Plugin => {
 
 const staticRoutes = new Set([
   '/',
+  '/users',
   '/treasury',
   '/ban-voting',
   '/logs',

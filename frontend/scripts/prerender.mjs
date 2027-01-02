@@ -9,6 +9,7 @@ const template = await readFile(join(outputDirectory, 'index.html'), 'utf8')
 
 const routes = [
   '/',
+  '/users',
   '/treasury',
   '/ban-voting',
   '/logs',
